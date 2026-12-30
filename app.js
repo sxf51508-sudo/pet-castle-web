@@ -150,10 +150,11 @@
   function getOrCreateDailyLog(stayId, date = localDateStr()) {
     let log = state.dailyLogs.find((l) => l.stayId === stayId && l.date === date);
     if (!log) {
-      log = { id: allocId(), stayId, date, breakfastStatus: '', lunchStatus: '', dinnerStatus: '', extraMealsJson: '[]', medicationDone: false, completedCareItems: '' };
+      log = { id: allocId(), stayId, date, breakfastStatus: '', lunchStatus: '', dinnerStatus: '', extraMealsJson: '[]', freshServedCount: 0, medicationDone: false, completedCareItems: '' };
       state.dailyLogs.push(log);
     }
     if (!log.extraMealsJson) log.extraMealsJson = '[]';
+    if (typeof log.freshServedCount !== 'number') log.freshServedCount = 0;
     return log;
   }
   function parseExtraMeals(log) {
@@ -162,6 +163,109 @@
   }
   function saveExtraMeals(log, arr) {
     log.extraMealsJson = JSON.stringify(arr || []);
+  }
+
+  // ===== v1.4 Inventory Deduction & 2-Day Smart Alert Helpers =====
+  function extractGramsFromText(str) {
+    const m = /(\d+(?:\.\d+)?)\s*(?:g|G|克)/.exec(String(str || ''));
+    return m ? parseFloat(m[1]) : null;
+  }
+  function daysUntilCheckOut(pet) {
+    if (!pet.checkOutDate) return null;
+    try {
+      const diff = Math.ceil((new Date(pet.checkOutDate + 'T00:00:00') - new Date(localDateStr() + 'T00:00:00')) / 86400000);
+      return isNaN(diff) ? null : Math.max(0, diff);
+    } catch (_) { return null; }
+  }
+  function getEffectivePerMealGrams(pet) {
+    if (pet.foodPerMealGrams != null && pet.foodPerMealGrams > 0) return Number(pet.foodPerMealGrams);
+    return extractGramsFromText(pet.portionPerMeal) || 0;
+  }
+  function countFedMealsInLog(log) {
+    if (!log) return 0;
+    let c = 0;
+    if (log.breakfastStatus) c++;
+    if (log.lunchStatus) c++;
+    if (log.dinnerStatus) c++;
+    c += parseExtraMeals(log).filter((e) => e && e.status).length;
+    return c;
+  }
+  function applyMainFoodStockDelta(pet, prevFedCount, newFedCount) {
+    const mode = pet.foodStockMode || 'NONE';
+    if (mode === 'NONE' || pet.foodStockRemaining == null) return;
+    let deltaMeals = newFedCount - prevFedCount;
+    if (deltaMeals === 0) return;
+    if (mode === 'GRAMS') {
+      const perMeal = getEffectivePerMealGrams(pet);
+      if (perMeal > 0) pet.foodStockRemaining = Math.max(0, Math.round((Number(pet.foodStockRemaining) - deltaMeals * perMeal) * 100) / 100);
+    } else if (mode === 'PER_MEAL_PACK') {
+      pet.foodStockRemaining = Math.max(0, Math.round((Number(pet.foodStockRemaining) - deltaMeals) * 100) / 100);
+    } else if (mode === 'PER_DAY_PACK') {
+      if (prevFedCount === 0 && newFedCount > 0) {
+        pet.foodStockRemaining = Math.max(0, Math.round((Number(pet.foodStockRemaining) - 1) * 100) / 100);
+      } else if (prevFedCount > 0 && newFedCount === 0) {
+        pet.foodStockRemaining = Math.round((Number(pet.foodStockRemaining) + 1) * 100) / 100;
+      }
+    }
+  }
+  function computeStockStatus(pet) {
+    const leftDaysOut = daysUntilCheckOut(pet);
+    const shouldWarn = (remDays) => {
+      if (remDays == null) return false;
+      if (remDays > 2.0) return false;
+      if (leftDaysOut !== null && remDays >= leftDaysOut) return false;
+      return true;
+    };
+    const res = { food: null, fresh: null, med: null, anyWarn: !!pet.lowFoodAlert };
+
+    // Main food
+    const fm = pet.foodStockMode || 'NONE';
+    if (fm !== 'NONE' && pet.foodStockRemaining != null) {
+      const rem = Number(pet.foodStockRemaining);
+      const mpd = Math.max(1, Number(pet.mealsPerDay) || 2);
+      let remDays = null;
+      let label = '';
+      if (fm === 'GRAMS') {
+        const g = getEffectivePerMealGrams(pet);
+        remDays = g > 0 ? rem / (g * mpd) : null;
+        label = `${rem}g`;
+      } else if (fm === 'PER_MEAL_PACK') {
+        remDays = rem / mpd;
+        label = `${rem}包`;
+      } else if (fm === 'PER_DAY_PACK') {
+        remDays = rem;
+        label = `${rem}袋`;
+      }
+      const warn = shouldWarn(remDays);
+      if (warn) res.anyWarn = true;
+      res.food = { label, remDays, warn };
+    }
+
+    // Fresh food
+    const frm = pet.freshStockMode || 'NONE';
+    if (frm !== 'NONE' && pet.freshStockRemaining != null) {
+      const rem = Number(pet.freshStockRemaining);
+      const per = Math.max(0.1, Number(pet.freshPerServing) || 1);
+      const unit = pet.freshUnitLabel || (frm === 'GRAMS' ? 'g' : '袋');
+      const remServings = rem / per;
+      const warn = shouldWarn(remServings);
+      if (warn) res.anyWarn = true;
+      res.fresh = { label: `${rem}${unit}`, remDays: remServings, warn };
+    }
+
+    // Medication
+    const mm = pet.medStockMode || 'NONE';
+    if (mm !== 'NONE' && pet.medStockRemaining != null) {
+      const rem = Number(pet.medStockRemaining);
+      const dose = Math.max(0.1, Number(pet.medDoseAmount) || 1);
+      const dpd = Math.max(1, Number(pet.medDosesPerDay) || 1);
+      const unit = pet.medUnitLabel || (mm === 'DOSES' ? '次' : '粒');
+      const remDays = rem / (dose * dpd);
+      const warn = shouldWarn(remDays);
+      if (warn) res.anyWarn = true;
+      res.med = { label: `${rem}${unit}`, remDays, warn };
+    }
+    return res;
   }
   function findDailyLog(stayId, date = localDateStr()) {
     return state.dailyLogs.find((l) => l.stayId === stayId && l.date === date) || null;
@@ -301,6 +405,11 @@
       const names = todayNew.map((p) => `${p.roomNumber} ${p.name}`).join('、');
       alerts.push(`<div class="alert-pill gold"><span>✨ <b>今日新入住</b>：${esc(names)}（记得入校检查与物品登记）</span></div>`);
     }
+    const lowStockPets = active.filter((p) => computeStockStatus(p).anyWarn);
+    if (lowStockPets.length) {
+      const names = lowStockPets.map((p) => `${p.roomNumber} ${p.name}`).join('、');
+      alerts.push(`<div class="alert-pill danger"><span>🥣 <b>余粮/鲜食/药物预警 (${lowStockPets.length})</b>：${esc(names)}（预计剩余 ≤ 2 天，请及时联系家长补备）</span></div>`);
+    }
     if (isFriday && active.length) {
       alerts.push(`
         <div class="alert-pill gold">
@@ -337,7 +446,7 @@
       if (ui.filter === 'DOG' && p.species !== 'DOG') return false;
       if (ui.filter === 'CAT' && p.species !== 'CAT') return false;
       if (ui.filter === 'UNFED' && !isUnfedToday(p)) return false;
-      if (ui.filter === 'LOW_FOOD' && !p.lowFoodAlert) return false;
+      if (ui.filter === 'LOW_FOOD' && !computeStockStatus(p).anyWarn) return false;
       if (q && !(p.roomNumber.toLowerCase().includes(q) || p.name.toLowerCase().includes(q) || (p.breed || '').toLowerCase().includes(q))) return false;
       return true;
     });
@@ -356,7 +465,8 @@
       ${alerts.length ? `<div class="alert-strip">${alerts.join('')}</div>` : ''}
       <div class="top-tools">
         <input class="search-input" id="todaySearch" placeholder="搜房号 / 昵称 / 品种..." value="${esc(ui.search)}" />
-        <button class="btn-batch" id="btnBatchExport">批量导出小结 (${filledCount}/${active.length})</button>
+        <button class="btn-batch" style="background:var(--gold);color:#3A160B" id="btnFeedingSheet">🥣 喂食清单</button>
+        <button class="btn-batch" id="btnBatchExport">批量小结 (${filledCount}/${active.length})</button>
       </div>
       <div class="chip-scroll">
         ${[
@@ -364,7 +474,7 @@
           ['DOG', `狗 (${active.filter((x) => x.species === 'DOG').length})`],
           ['CAT', `猫 (${active.filter((x) => x.species === 'CAT').length})`],
           ['UNFED', `待喂 (${active.filter((x) => isUnfedToday(x)).length})`],
-          ['LOW_FOOD', `余粮告急 (${active.filter((x) => x.lowFoodAlert).length})`]
+          ['LOW_FOOD', `余粮/库存预警 (${active.filter((x) => computeStockStatus(x).anyWarn).length})`]
         ].map(([k, lbl]) => `<button class="chip ${ui.filter === k ? 'active' : ''}" data-filter="${k}">${lbl}</button>`).join('')}
       </div>
       ${petsHtml}
@@ -405,6 +515,7 @@
 
     const sInput = document.getElementById('todaySearch');
     sInput.addEventListener('input', (e) => { ui.search = e.target.value; render(); });
+    document.getElementById('btnFeedingSheet').addEventListener('click', openFeedingSheetModal);
     document.getElementById('btnBatchExport').addEventListener('click', openBatchExportModal);
 
     container.querySelectorAll('[data-filter]').forEach((btn) => btn.addEventListener('click', () => {
@@ -432,9 +543,45 @@
       openExtraMealPicker(Number(idStr), token);
     }));
     container.querySelectorAll('[data-med]').forEach((btn) => btn.addEventListener('click', () => {
-      const log = getOrCreateDailyLog(Number(btn.dataset.med), today);
-      log.medicationDone = !log.medicationDone;
+      const stayId = Number(btn.dataset.med);
+      const pet = state.stays.find((x) => x.id === stayId);
+      const log = getOrCreateDailyLog(stayId, today);
+      const nextDone = !log.medicationDone;
+      log.medicationDone = nextDone;
+      if (pet && (pet.medStockMode || 'NONE') !== 'NONE' && pet.medStockRemaining != null) {
+        const dose = Math.max(0.1, Number(pet.medDoseAmount) || 1);
+        const cur = Number(pet.medStockRemaining);
+        pet.medStockRemaining = nextDone
+          ? Math.max(0, Math.round((cur - dose) * 100) / 100)
+          : Math.round((cur + dose) * 100) / 100;
+      }
       saveState(); render();
+    }));
+    container.querySelectorAll('[data-fresh-serve]').forEach((btn) => btn.addEventListener('click', () => {
+      const [idStr, act] = btn.dataset.freshServe.split(':');
+      const stayId = Number(idStr);
+      const pet = state.stays.find((x) => x.id === stayId);
+      if (!pet) return;
+      const log = getOrCreateDailyLog(stayId, today);
+      const per = Math.max(0.1, Number(pet.freshPerServing) || 1);
+      if (act === 'add') {
+        log.freshServedCount = (log.freshServedCount || 0) + 1;
+        if (pet.freshStockRemaining != null) {
+          pet.freshStockRemaining = Math.max(0, Math.round((Number(pet.freshStockRemaining) - per) * 100) / 100);
+        }
+        showToast(`${pet.name} 已喂 1 份鲜食`);
+      } else if (act === 'undo' && (log.freshServedCount || 0) > 0) {
+        log.freshServedCount -= 1;
+        if (pet.freshStockRemaining != null) {
+          pet.freshStockRemaining = Math.round((Number(pet.freshStockRemaining) + per) * 100) / 100;
+        }
+        showToast(`已撤销 1 份鲜食并退回库存`);
+      }
+      saveState(); render();
+    }));
+    container.querySelectorAll('[data-restock]').forEach((btn) => btn.addEventListener('click', () => {
+      const [idStr, kind] = btn.dataset.restock.split(':');
+      openRestockModal(Number(idStr), kind);
     }));
     container.querySelectorAll('[data-care]').forEach((btn) => btn.addEventListener('click', () => {
       const [idStr, item] = btn.dataset.care.split('::');
@@ -532,6 +679,8 @@
             💊 喂药/涂药：${esc(p.medicationNote)} ${log?.medicationDone ? '✓ 已完成' : '（点此打卡）'}
           </button>` : ''}
 
+        ${renderStockStrip(p, log)}
+
         ${careList.length ? `
           <div class="care-row">
             ${careList.map((item) => `
@@ -541,12 +690,171 @@
           </div>` : ''}
 
         <div class="card-footer">
-          <button class="btn-outline" data-detail="${p.id}">详情 / 换房 / 离校</button>
+          <button class="btn-outline" data-detail="${p.id}">详情 / 物品(${(p.itemPhotoIds || []).length}) / 离校</button>
           <button class="${hasSummary ? 'btn-gold' : 'btn-primary'}" data-summary="${p.id}">
             ${hasSummary ? '✓ 今日小结（可导出）' : '📝 写今日小结'}
           </button>
         </div>
       </div>`;
+  }
+
+  function renderStockStrip(p, log) {
+    const st = computeStockStatus(p);
+    const lines = [];
+    if (st.food) {
+      const dTxt = st.food.remDays != null ? `（约剩 ${st.food.remDays.toFixed(1)} 天）` : '';
+      lines.push(`
+        <div class="stock-line ${st.food.warn ? 'warn' : ''}">
+          <span>🥣 主粮剩 ${esc(st.food.label)}${dTxt}${st.food.warn ? ' · 即将吃完！' : ''}</span>
+          <div class="stock-actions">
+            <button class="btn-sm" style="background:var(--gold-soft);color:#6B4708" data-restock="${p.id}:food">+ 补粮</button>
+          </div>
+        </div>`);
+    }
+    if (st.fresh) {
+      const served = log?.freshServedCount || 0;
+      lines.push(`
+        <div class="stock-line ${st.fresh.warn ? 'warn' : ''}">
+          <span>🥩 鲜食剩 ${esc(st.fresh.label)}${served ? `（今日已喂${served}份）` : ''}${st.fresh.warn ? ' · 即将吃完！' : ''}</span>
+          <div class="stock-actions">
+            <button class="btn-sm" style="background:var(--burgundy);color:#fff" data-fresh-serve="${p.id}:add">喂1份</button>
+            ${served > 0 ? `<button class="btn-sm" style="background:#EEE;color:#555" data-fresh-serve="${p.id}:undo">撤销</button>` : ''}
+            <button class="btn-sm" style="background:var(--gold-soft);color:#6B4708" data-restock="${p.id}:fresh">+补</button>
+          </div>
+        </div>`);
+    }
+    if (st.med) {
+      const dTxt = st.med.remDays != null ? `（约${st.med.remDays.toFixed(1)}天）` : '';
+      lines.push(`
+        <div class="stock-line ${st.med.warn ? 'warn' : ''}">
+          <span>💊 药物剩 ${esc(st.med.label)}${dTxt}${st.med.warn ? ' · 即将用完！' : ''}</span>
+          <div class="stock-actions">
+            <button class="btn-sm" style="background:var(--gold-soft);color:#6B4708" data-restock="${p.id}:med">+ 补药</button>
+          </div>
+        </div>`);
+    }
+    return lines.length ? `<div class="stock-strip">${lines.join('')}</div>` : '';
+  }
+
+  function openRestockModal(stayId, kind) {
+    const pet = state.stays.find((x) => x.id === stayId);
+    if (!pet) return;
+    const labelMap = { food: '补主粮', fresh: '补鲜食', med: '补药物' };
+    const unit = kind === 'food'
+      ? (pet.foodStockMode === 'GRAMS' ? 'g' : pet.foodStockMode === 'PER_DAY_PACK' ? '袋' : '包')
+      : kind === 'fresh'
+        ? (pet.freshUnitLabel || (pet.freshStockMode === 'GRAMS' ? 'g' : '袋'))
+        : (pet.medUnitLabel || (pet.medStockMode === 'DOSES' ? '次' : '粒'));
+
+    openModal(`${pet.roomNumber} ${pet.name} · ${labelMap[kind]}`, `
+      <div class="form-group">
+        <label class="form-label">本次新增补入数量（单位：${esc(unit)}）</label>
+        <input class="form-input" type="number" step="0.5" id="restockAmt" placeholder="如：500 或 5" />
+      </div>
+      <button class="btn-primary" style="width:100%" id="btnDoRestock">确认累加库存</button>
+    `, (body) => {
+      body.querySelector('#btnDoRestock').addEventListener('click', () => {
+        const add = parseFloat(body.querySelector('#restockAmt').value);
+        if (isNaN(add) || add <= 0) { showToast('请输入大于 0 的数量'); return; }
+        if (kind === 'food') {
+          pet.foodStockRemaining = Math.round(((Number(pet.foodStockRemaining) || 0) + add) * 100) / 100;
+          pet.lowFoodAlert = false;
+        } else if (kind === 'fresh') {
+          pet.freshStockRemaining = Math.round(((Number(pet.freshStockRemaining) || 0) + add) * 100) / 100;
+        } else if (kind === 'med') {
+          pet.medStockRemaining = Math.round(((Number(pet.medStockRemaining) || 0) + add) * 100) / 100;
+        }
+        saveState();
+        closeModal();
+        showToast(`已为 ${pet.name} ${labelMap[kind]} +${add}${unit}`);
+        render();
+      });
+    });
+  }
+
+  function openFeedingSheetModal() {
+    const active = getCheckedIn();
+    const today = localDateStr();
+    openModal('🥣 导出今日喂食清单高清长图', `
+      <div style="font-size:13px;color:var(--muted);margin-bottom:12px">
+        按房号顺序（1201→1342）生成高清长图，包含每只宠物的喂食标准、鲜食、安全防打架提醒、独立用药、今日已喂进度及剩余库存，方便直接发微信给代班同事。
+      </div>
+      <div class="form-group">
+        <label class="form-label">选择导出范围</label>
+        <select class="form-select" id="feedSheetScope">
+          <option value="ALL">全店在店 (${active.length} 只)</option>
+          <option value="DOG">仅狗区 (${active.filter((p) => p.species === 'DOG').length} 只)</option>
+          <option value="CAT">仅猫区 (${active.filter((p) => p.species === 'CAT').length} 只)</option>
+        </select>
+      </div>
+      <button class="btn-primary" style="width:100%;min-height:44px" id="btnGenFeedSheet">生成高清喂食清单长图</button>
+    `, (body) => {
+      body.querySelector('#btnGenFeedSheet').addEventListener('click', async () => {
+        const scope = body.querySelector('#feedSheetScope').value;
+        const scopeLabel = scope === 'DOG' ? '仅狗区' : scope === 'CAT' ? '仅猫区' : '全店';
+        const targets = active
+          .filter((p) => scope === 'ALL' || p.species === scope)
+          .sort((a, b) => Number(a.roomNumber) - Number(b.roomNumber));
+
+        const entries = targets.map((p) => {
+          const log = findDailyLog(p.id, today);
+          const mealDesc = p.mealsPerDay === 0 ? '自助采食' : `每日${p.mealsPerDay}顿`;
+          const feedParts = [mealDesc];
+          if (p.portionPerMeal) feedParts.push(`每顿 ${p.portionPerMeal}`);
+          if (p.processingTags) feedParts.push(p.processingTags.replace(/,/g, '·'));
+          if (p.feedingNotes) feedParts.push(`备注：${p.feedingNotes}`);
+
+          const safetyParts = splitTags(p.safetyTags);
+          if (p.specialInstruction) safetyParts.push(p.specialInstruction);
+
+          const progParts = [];
+          if (p.mealsPerDay === 0) {
+            progParts.push('自助采食');
+          } else if (p.mealsPerDay === 1) {
+            progParts.push(log?.breakfastStatus ? `第1顿✓(${log.breakfastStatus})` : '第1顿待喂');
+          } else if (p.mealsPerDay === 2) {
+            progParts.push(log?.breakfastStatus ? `早✓(${log.breakfastStatus})` : '早待喂');
+            progParts.push(log?.dinnerStatus ? `晚✓(${log.dinnerStatus})` : '晚待喂');
+          } else {
+            progParts.push(log?.breakfastStatus ? `早✓(${log.breakfastStatus})` : '早待喂');
+            progParts.push(log?.lunchStatus ? `午✓(${log.lunchStatus})` : '午待喂');
+            progParts.push(log?.dinnerStatus ? `晚✓(${log.dinnerStatus})` : '晚待喂');
+            parseExtraMeals(log).forEach((em) => { if (em.status) progParts.push(`${em.label}✓(${em.status})`); });
+          }
+
+          const st = computeStockStatus(p);
+          const stParts = [];
+          if (st.food) stParts.push(`主粮剩${st.food.label}`);
+          if (st.fresh) stParts.push(`鲜食剩${st.fresh.label}`);
+          if (st.med) stParts.push(`药剩${st.med.label}`);
+
+          let freshText = '';
+          if (st.fresh) {
+            const per = p.freshPerServing || 1;
+            const unit = p.freshUnitLabel || (p.freshStockMode === 'GRAMS' ? 'g' : '袋');
+            freshText = `每次 ${per}${unit}（剩余 ${st.fresh.label}${log?.freshServedCount ? `，今日已喂${log.freshServedCount}份` : ''}）`;
+          }
+
+          return {
+            roomNumber: p.roomNumber,
+            roomType: p.roomType,
+            name: p.name,
+            breed: p.breed,
+            species: p.species,
+            feedingText: feedParts.join(' · '),
+            freshText,
+            safetyText: safetyParts.join(' ｜ '),
+            medText: p.medicationNote ? `${p.medicationNote}${log?.medicationDone ? '（今日已喂✓）' : '（今日待喂）'}` : '',
+            progressText: progParts.join(' · '),
+            stockText: stParts.join(' / '),
+            stockLow: st.anyWarn
+          };
+        });
+
+        const canvas = await window.PetCastleExporters.renderFeedingSheetCanvas(entries, scopeLabel, today);
+        openImagePreviewModal(`宠物城堡 · 今日喂食清单（${scopeLabel}）`, canvas, `宠物城堡_喂食清单_${scopeLabel}_${today}.png`);
+      });
+    });
   }
 
   function openMealPicker(stayId, field) {
@@ -569,7 +877,10 @@
     `, (body) => {
       body.querySelectorAll('[data-pick-meal]').forEach((btn) => btn.addEventListener('click', () => {
         const picked = btn.dataset.pickMeal;
+        const prevFed = countFedMealsInLog(log);
         log[field] = cur === picked ? '' : picked;
+        const newFed = countFedMealsInLog(log);
+        applyMainFoodStockDelta(pet, prevFed, newFed);
         if (log[field]) checkKeyObservationTrigger(pet, log[field], null);
         saveState();
         closeModal();
@@ -606,22 +917,28 @@
     `, (body) => {
       body.querySelectorAll('[data-pick-extra]').forEach((btn) => btn.addEventListener('click', () => {
         const picked = btn.dataset.pickExtra;
+        const prevFed = countFedMealsInLog(log);
         if (existingIdx >= 0) {
           if (cur === picked) extras.splice(existingIdx, 1);
           else extras[existingIdx].status = picked;
         } else {
           extras.push({ label: defaultLabel, status: picked });
         }
-        checkKeyObservationTrigger(pet, picked, null);
         saveExtraMeals(log, extras);
+        const newFed = countFedMealsInLog(log);
+        applyMainFoodStockDelta(pet, prevFed, newFed);
+        checkKeyObservationTrigger(pet, picked, null);
         saveState();
         closeModal();
         render();
       }));
       const bDel = body.querySelector('#btnDelExtra');
       if (bDel) bDel.addEventListener('click', () => {
+        const prevFed = countFedMealsInLog(log);
         extras.splice(existingIdx, 1);
         saveExtraMeals(log, extras);
+        const newFed = countFedMealsInLog(log);
+        applyMainFoodStockDelta(pet, prevFed, newFed);
         saveState();
         closeModal();
         render();
@@ -931,6 +1248,8 @@
     const def = ROOM_MAP[defaultRoom] || ROOM_CATALOG[0];
 
     let chosenAvatar = src.avatarDataUrl || null;
+    // Alumni re-check-in MUST clear old item photos & itemNote
+    let itemPhotoIds = isEdit ? [...(src.itemPhotoIds || [])] : [];
     const selectedSafety = new Set(splitTags(src.safetyTags));
     const selectedCare = new Set(splitTags(src.careItems));
     const selectedProc = new Set(splitTags(src.processingTags));
@@ -1045,6 +1364,72 @@
         </div>
       </div>
 
+      <div class="card" style="padding:10px 12px;background:#FFFBF2">
+        <div class="form-label" style="margin-bottom:8px">🎒 入校物品图（最多 10 张，离校打包对照防丢）</div>
+        <input type="file" id="fItemPhotos" accept="image/*" multiple style="font-size:12.5px" />
+        <div class="photo-grid" id="itemPhotoGrid"></div>
+        <input class="form-input" style="margin-top:8px" id="fItemNote" value="${isEdit ? esc(src.itemNote || '') : ''}" placeholder="物品短备注（如：红牵引绳1、慢食碗1、益生菌半盒）" />
+      </div>
+
+      <div class="card" style="padding:10px 12px;background:#FAF7F2">
+        <div class="form-label" style="margin-bottom:8px">🥣 主粮 / 🥩 鲜食 / 💊 药物 库存自动扣减（选填）</div>
+        <div class="form-row">
+          <div class="form-group" style="margin-bottom:6px">
+            <label class="form-label" style="font-size:12px">主粮库存模式</label>
+            <select class="form-select" id="fFoodMode">
+              <option value="NONE" ${(src.foodStockMode || 'NONE') === 'NONE' ? 'selected' : ''}>不计库存</option>
+              <option value="GRAMS" ${src.foodStockMode === 'GRAMS' ? 'selected' : ''}>按克重 (g)</option>
+              <option value="PER_MEAL_PACK" ${src.foodStockMode === 'PER_MEAL_PACK' ? 'selected' : ''}>按顿分装 (包)</option>
+              <option value="PER_DAY_PACK" ${src.foodStockMode === 'PER_DAY_PACK' ? 'selected' : ''}>按天分装 (袋)</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:6px">
+            <label class="form-label" style="font-size:12px">主粮总数量 (g/包/袋)</label>
+            <input class="form-input" type="number" step="0.5" id="fFoodTotal" value="${isEdit ? (src.foodStockRemaining ?? '') : ''}" placeholder="如：2000 或 10" />
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:8px">
+          <label class="form-label" style="font-size:12px">每顿消耗克数（按克重时选填，留空自动从上方份量提取数字）</label>
+          <input class="form-input" type="number" step="1" id="fFoodPerMeal" value="${src.foodPerMealGrams ?? ''}" placeholder="如：120（写勺时可填一勺对应克数）" />
+        </div>
+
+        <div class="form-row">
+          <div class="form-group" style="margin-bottom:6px">
+            <label class="form-label" style="font-size:12px">🥩 鲜食库存</label>
+            <select class="form-select" id="fFreshMode">
+              <option value="NONE" ${(src.freshStockMode || 'NONE') === 'NONE' ? 'selected' : ''}>不计鲜食</option>
+              <option value="PACKS" ${src.freshStockMode === 'PACKS' ? 'selected' : ''}>按袋/盒</option>
+              <option value="GRAMS" ${src.freshStockMode === 'GRAMS' ? 'selected' : ''}>按克重 (g)</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:6px">
+            <label class="form-label" style="font-size:12px">鲜食总数 / 每次份量</label>
+            <div style="display:flex;gap:4px">
+              <input class="form-input" type="number" step="0.5" id="fFreshTotal" value="${isEdit ? (src.freshStockRemaining ?? '') : ''}" placeholder="总数" />
+              <input class="form-input" type="number" step="0.5" id="fFreshPer" value="${src.freshPerServing ?? 1}" placeholder="每次" />
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group" style="margin-bottom:0">
+            <label class="form-label" style="font-size:12px">💊 药物库存</label>
+            <select class="form-select" id="fMedMode">
+              <option value="NONE" ${(src.medStockMode || 'NONE') === 'NONE' ? 'selected' : ''}>不计药物</option>
+              <option value="UNITS" ${src.medStockMode === 'UNITS' ? 'selected' : ''}>按粒/片/包</option>
+              <option value="DOSES" ${src.medStockMode === 'DOSES' ? 'selected' : ''}>按次数</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:0">
+            <label class="form-label" style="font-size:12px">药物总数 / 每次用量</label>
+            <div style="display:flex;gap:4px">
+              <input class="form-input" type="number" step="0.5" id="fMedTotal" value="${isEdit ? (src.medStockRemaining ?? '') : ''}" placeholder="总数" />
+              <input class="form-input" type="number" step="0.5" id="fMedDose" value="${src.medDoseAmount ?? 1}" placeholder="每次" />
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="form-group" style="display:flex;flex-direction:column;gap:8px">
         <label style="display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:700;color:var(--burgundy)">
           <input type="checkbox" id="fBath" ${src.preCheckoutBath ? 'checked' : ''} /> 🛁 离校前预约洗澡
@@ -1093,12 +1478,54 @@
         }
       });
 
+      const renderFormItemPhotos = async () => {
+        const grid = body.querySelector('#itemPhotoGrid');
+        if (!grid) return;
+        const photos = await window.PetCastleMediaDB.getPhotos(itemPhotoIds);
+        grid.innerHTML = photos.map((ph) => `
+          <div class="photo-thumb-wrap">
+            <img src="${ph.dataUrl}" class="photo-thumb" data-zoom-photo="${ph.id}" />
+            <button type="button" class="photo-del-btn" data-rm-photo="${ph.id}">✕</button>
+          </div>
+        `).join('');
+        grid.querySelectorAll('[data-rm-photo]').forEach((b) => b.addEventListener('click', () => {
+          itemPhotoIds = itemPhotoIds.filter((id) => id !== b.dataset.rmPhoto);
+          renderFormItemPhotos();
+        }));
+      };
+      renderFormItemPhotos();
+
+      body.querySelector('#fItemPhotos').addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        for (const f of files) {
+          if (itemPhotoIds.length >= 10) { showToast('最多支持 10 张入校物品图'); break; }
+          const dataUrl = await window.PetCastleMediaDB.compressItemPhoto(f);
+          if (dataUrl) {
+            const pid = 'item_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+            await window.PetCastleMediaDB.putPhoto(pid, dataUrl);
+            itemPhotoIds.push(pid);
+          }
+        }
+        renderFormItemPhotos();
+      });
+
       body.querySelector('#btnSavePet').addEventListener('click', () => {
         const name = body.querySelector('#fName').value.trim();
         if (!name) { showToast('请填写宠物昵称'); return; }
         const rn = body.querySelector('#fRoom').value;
         const rDef = ROOM_MAP[rn];
         const wRaw = body.querySelector('#fWeight').value;
+        const foodTotalRaw = body.querySelector('#fFoodTotal').value;
+        const foodPerRaw = body.querySelector('#fFoodPerMeal').value;
+        const freshTotalRaw = body.querySelector('#fFreshTotal').value;
+        const freshPerRaw = body.querySelector('#fFreshPer').value;
+        const medTotalRaw = body.querySelector('#fMedTotal').value;
+        const medDoseRaw = body.querySelector('#fMedDose').value;
+        const foodMode = body.querySelector('#fFoodMode').value;
+        const freshMode = body.querySelector('#fFreshMode').value;
+        const medMode = body.querySelector('#fMedMode').value;
+
         const payload = {
           name,
           breed: body.querySelector('#fBreed').value.trim(),
@@ -1109,6 +1536,8 @@
           checkOutDate: unc.checked ? null : (fOut.value || null),
           checkInWeightKg: wRaw !== '' ? parseFloat(wRaw) : null,
           avatarDataUrl: chosenAvatar,
+          itemPhotoIds,
+          itemNote: body.querySelector('#fItemNote').value.trim(),
           mealsPerDay: parseInt(body.querySelector('#fMeals').value, 10),
           portionPerMeal: body.querySelector('#fPortion').value.trim(),
           processingTags: Array.from(selectedProc).join(','),
@@ -1118,7 +1547,19 @@
           specialInstruction: body.querySelector('#fSpecial').value.trim(),
           careItems: Array.from(selectedCare).join(','),
           preCheckoutBath: body.querySelector('#fBath').checked,
-          preferEnglishSummary: body.querySelector('#fPreferEn').checked
+          preferEnglishSummary: body.querySelector('#fPreferEn').checked,
+          foodStockMode: foodMode,
+          foodStockRemaining: foodMode !== 'NONE' && foodTotalRaw !== '' ? parseFloat(foodTotalRaw) : null,
+          foodPerMealGrams: foodPerRaw !== '' ? parseFloat(foodPerRaw) : null,
+          freshStockMode: freshMode,
+          freshStockRemaining: freshMode !== 'NONE' && freshTotalRaw !== '' ? parseFloat(freshTotalRaw) : null,
+          freshPerServing: freshPerRaw !== '' ? parseFloat(freshPerRaw) : 1,
+          freshUnitLabel: freshMode === 'GRAMS' ? 'g' : '袋',
+          medStockMode: medMode,
+          medStockRemaining: medMode !== 'NONE' && medTotalRaw !== '' ? parseFloat(medTotalRaw) : null,
+          medDoseAmount: medDoseRaw !== '' ? parseFloat(medDoseRaw) : 1,
+          medDosesPerDay: 1,
+          medUnitLabel: medMode === 'DOSES' ? '次' : '粒'
         };
 
         if (isEdit) {
@@ -1170,6 +1611,16 @@
       </div>
 
       <div class="card">
+        <div class="section-bar" style="margin-bottom:6px">
+          <h3 class="section-title">🎒 入校物品图（${(pet.itemPhotoIds || []).length}/10 张）</h3>
+          ${pet.status !== 'CHECKED_OUT' && (pet.itemPhotoIds || []).length < 10 ? '<label class="btn-sm" style="background:var(--gold-soft);color:#6B4708;cursor:pointer">+ 添加<input type="file" id="detailAddItemPhoto" accept="image/*" multiple class="hidden" /></label>' : ''}
+        </div>
+        ${pet.itemNote ? `<div style="font-size:12.5px;color:var(--text);margin-bottom:6px">备注：${esc(pet.itemNote)}</div>` : ''}
+        <div class="photo-grid" id="detailItemPhotoGrid"></div>
+        ${(pet.itemPhotoIds || []).length === 0 ? '<div style="font-size:12.5px;color:var(--muted)">暂未拍摄入校物品图</div>' : ''}
+      </div>
+
+      <div class="card">
         <h3 class="section-title" style="margin-bottom:8px">⏱️ 偶发异常时间轴（留痕防扯皮）</h3>
         <div class="sticky-add-row">
           <input class="search-input" style="height:36px;font-size:13px" id="incInput" placeholder="记一条动态（自动带精确时间）..." />
@@ -1208,18 +1659,50 @@
       });
 
       const bOut = body.querySelector('#btnCheckout');
-      if (bOut) bOut.addEventListener('click', () => {
-        if (!window.confirm(`确认给「${pet.roomNumber} ${pet.name}」办理离校并归档至老客库吗？`)) return;
-        const oldRoom = pet.roomNumber;
-        pet.status = 'CHECKED_OUT';
-        pet.checkOutDate = localDateStr();
-        pet.keyObservation = false;
-        const remainingInRoom = state.stays.filter((x) => x.status === 'CHECKED_IN' && x.roomNumber === oldRoom).length;
-        if (remainingInRoom === 0) state.roomStates[oldRoom] = 'TO_DISINFECT';
+      if (bOut) bOut.addEventListener('click', () => openCheckoutConfirmModal(pet));
+
+      // Load detail item photos from IndexedDB
+      const loadDetailPhotos = async () => {
+        const grid = body.querySelector('#detailItemPhotoGrid');
+        if (!grid) return;
+        const photos = await window.PetCastleMediaDB.getPhotos(pet.itemPhotoIds || []);
+        grid.innerHTML = photos.map((ph) => `
+          <div class="photo-thumb-wrap">
+            <img src="${ph.dataUrl}" class="photo-thumb" data-zoom-src="${ph.id}" />
+            ${pet.status !== 'CHECKED_OUT' ? `<button type="button" class="photo-del-btn" data-del-item-photo="${ph.id}">✕</button>` : ''}
+          </div>
+        `).join('');
+        grid.querySelectorAll('[data-zoom-src]').forEach((img) => img.addEventListener('click', () => {
+          const found = photos.find((x) => x.id === img.dataset.zoomSrc);
+          if (found) openModal(`${pet.name} · 入校物品大图`, `<img src="${found.dataUrl}" class="preview-img" />`);
+        }));
+        grid.querySelectorAll('[data-del-item-photo]').forEach((b) => b.addEventListener('click', async () => {
+          if (!window.confirm('确认删除这张入校物品图吗？')) return;
+          const pid = b.dataset.delItemPhoto;
+          pet.itemPhotoIds = (pet.itemPhotoIds || []).filter((id) => id !== pid);
+          await window.PetCastleMediaDB.deletePhoto(pid);
+          saveState();
+          openPetDetailModal(pet.id);
+        }));
+      };
+      loadDetailPhotos();
+
+      const addInp = body.querySelector('#detailAddItemPhoto');
+      if (addInp) addInp.addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        pet.itemPhotoIds = pet.itemPhotoIds || [];
+        for (const f of files) {
+          if (pet.itemPhotoIds.length >= 10) { showToast('最多支持 10 张入校物品图'); break; }
+          const dataUrl = await window.PetCastleMediaDB.compressItemPhoto(f);
+          if (dataUrl) {
+            const pid = 'item_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+            await window.PetCastleMediaDB.putPhoto(pid, dataUrl);
+            pet.itemPhotoIds.push(pid);
+          }
+        }
         saveState();
-        closeModal();
-        showToast(remainingInRoom === 0 ? `${pet.name} 已离校，${oldRoom} 已标为待消毒` : `${pet.name} 已离校，${oldRoom} 仍有同住宠物保持已入住`);
-        render();
+        openPetDetailModal(pet.id);
       });
 
       const bCan = body.querySelector('#btnCancelRes');
@@ -1247,6 +1730,45 @@
       body.querySelectorAll('[data-reexport]').forEach((b) => b.addEventListener('click', () => {
         openSummaryModal(pet.id, b.dataset.reexport);
       }));
+    });
+  }
+
+  function openCheckoutConfirmModal(pet) {
+    const cnt = (pet.itemPhotoIds || []).length;
+    openModal(`确认办理离校 · ${pet.roomNumber} ${pet.name}`, `
+      <div class="card">
+        <div style="font-size:14px;font-weight:700;margin-bottom:6px">离校前请对照核对随身物品！</div>
+        ${pet.itemNote ? `<div style="font-size:13px;color:var(--burgundy);margin-bottom:6px">📝 物品备注：${esc(pet.itemNote)}</div>` : ''}
+        <div style="font-size:12.5px;color:var(--muted)">已存入校物品图：<b>${cnt} 张</b>（点图可放大核对）</div>
+        <div class="photo-grid" id="checkoutItemGrid"></div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn-outline" id="btnCancelOut">再核对一下</button>
+        <button class="btn-danger" id="btnConfirmOut">✓ 物品已齐，确认离校</button>
+      </div>
+    `, async (body) => {
+      const photos = await window.PetCastleMediaDB.getPhotos(pet.itemPhotoIds || []);
+      const grid = body.querySelector('#checkoutItemGrid');
+      grid.innerHTML = photos.map((ph) => `
+        <div class="photo-thumb-wrap"><img src="${ph.dataUrl}" class="photo-thumb" data-co-zoom="${ph.id}" /></div>
+      `).join('');
+      grid.querySelectorAll('[data-co-zoom]').forEach((img) => img.addEventListener('click', () => {
+        const found = photos.find((x) => x.id === img.dataset.coZoom);
+        if (found) openModal(`${pet.name} · 物品核对大图`, `<img src="${found.dataUrl}" class="preview-img" />`);
+      }));
+      body.querySelector('#btnCancelOut').addEventListener('click', () => openPetDetailModal(pet.id));
+      body.querySelector('#btnConfirmOut').addEventListener('click', () => {
+        const oldRoom = pet.roomNumber;
+        pet.status = 'CHECKED_OUT';
+        pet.checkOutDate = localDateStr();
+        pet.keyObservation = false;
+        const remainingInRoom = state.stays.filter((x) => x.status === 'CHECKED_IN' && x.roomNumber === oldRoom).length;
+        if (remainingInRoom === 0) state.roomStates[oldRoom] = 'TO_DISINFECT';
+        saveState();
+        closeModal();
+        showToast(remainingInRoom === 0 ? `${pet.name} 已离校，${oldRoom} 已标为待消毒` : `${pet.name} 已离校，${oldRoom} 仍有同住宠物保持已入住`);
+        render();
+      });
     });
   }
 
@@ -1301,6 +1823,8 @@
     const today = localDateStr();
     const yesterday = localDateStr(-1);
 
+    const initialLang = existing?.summaryLang || (pet.preferEnglishSummary ? 'en' : 'zh');
+
     openModal(`${pet.roomNumber} ${pet.name} · 每日健康小结`, `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;background:#FFF;padding:8px 10px;border-radius:10px;border:1px solid var(--border)">
         <span style="font-size:13px;font-weight:700">小结日期：${esc(targetDate)}</span>
@@ -1331,10 +1855,10 @@
       ${renderMultiBlock('5. 精神性格', 'sTemp', opts.temperament, sel.temperament, inherited.temperamentCustom || '')}
 
       <div class="form-group">
-        <label class="form-label">导出图片语言（已按档案自动选中，可临时切换）</label>
+        <label class="form-label">导出图片语言（保存时将记住该语言，导出与批量导出均保持一致）</label>
         <div style="display:flex;gap:8px">
-          <button type="button" class="opt-btn ${!pet.preferEnglishSummary ? 'selected' : ''}" id="langZh" style="flex:1;text-align:center">🇨🇳 中文版</button>
-          <button type="button" class="opt-btn ${pet.preferEnglishSummary ? 'selected' : ''}" id="langEn" style="flex:1;text-align:center">🇬🇧 English 英文版</button>
+          <button type="button" class="opt-btn ${initialLang !== 'en' ? 'selected' : ''}" id="langZh" style="flex:1;text-align:center">🇨🇳 中文版</button>
+          <button type="button" class="opt-btn ${initialLang === 'en' ? 'selected' : ''}" id="langEn" style="flex:1;text-align:center">🇬🇧 English 英文版</button>
         </div>
       </div>
 
@@ -1343,7 +1867,7 @@
         <button class="btn-primary" id="btnSaveAndExport">保存并生成高清图</button>
       </div>
     `, (body) => {
-      let exportLang = pet.preferEnglishSummary ? 'en' : 'zh';
+      let exportLang = initialLang;
       const bZh = body.querySelector('#langZh');
       const bEn = body.querySelector('#langEn');
       const updateCustomPlaceholders = () => {
@@ -1382,6 +1906,8 @@
 
       const saveSummaryObj = () => {
         const rec = existing || { id: allocId(), stayId, date: targetDate };
+        rec.summaryLang = exportLang;
+        pet.preferEnglishSummary = (exportLang === 'en');
         rec.weightKg = pet.checkInWeightKg;
         rec.feedingOptions = Array.from(sel.feeding).join(',');
         rec.feedingCustom = body.querySelector('#sFeedCustom').value.trim();
@@ -1472,7 +1998,10 @@
     const filled = active.filter((p) => !!findSummary(p.id, today));
     const missing = active.filter((p) => !findSummary(p.id, today));
 
-    const enCount = filled.filter((p) => p.preferEnglishSummary).length;
+    const enCount = filled.filter((p) => {
+      const s = findSummary(p.id, today);
+      return (s?.summaryLang || (p.preferEnglishSummary ? 'en' : 'zh')) === 'en';
+    }).length;
     const zhCount = filled.length - enCount;
 
     openModal('一键批量导出今日小结', `
@@ -1515,7 +2044,7 @@
           const p = targets[i];
           const sum = findSummary(p.id, today);
           const log = findDailyLog(p.id, today);
-          const petLang = langMode === 'auto' ? (p.preferEnglishSummary ? 'en' : 'zh') : langMode;
+          const petLang = langMode === 'auto' ? (sum?.summaryLang || (p.preferEnglishSummary ? 'en' : 'zh')) : langMode;
           const canvas = await window.PetCastleExporters.renderSummaryCanvas(p, sum, log, petLang);
           const suffix = petLang === 'en' ? '_EN' : '';
           const fileName = `${p.roomNumber}_${p.name}_${p.breed || (p.species === 'CAT' ? '猫' : '狗')}${suffix}.png`;
