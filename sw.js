@@ -1,8 +1,9 @@
-const CACHE_NAME = 'pet-castle-v4';
+const CACHE_NAME = 'pet-castle-v5';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
+  './media_db.js',
   './app.js',
   './exporters.js',
   './manifest.webmanifest',
