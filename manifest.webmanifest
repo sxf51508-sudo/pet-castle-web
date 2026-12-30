@@ -1,0 +1,21 @@
+{
+  "name": "宠管家 · 宠物城堡",
+  "short_name": "宠管家",
+  "description": "宠物城堡专属离线寄养管理系统（iPhone 网页版）",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FAF6EE",
+  "theme_color": "#7A1C1C",
+  "icons": [
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
