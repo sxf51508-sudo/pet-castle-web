@@ -18,7 +18,7 @@ window.PetBossImporter = (function () {
     '\u81ea\u5e26\u7cae|\u661f\u7ea7|\u8bc4\u5206|\u5bb6\u957f\u8054\u7cfb\u65b9\u5f0f|\u8054\u7cfb\u65b9\u5f0f|\u624b\u673a\u53f7|\u5fae\u4fe1\u53f7',
     'gi'
   );
-  const SCRUB_PHONE_RE = /(?<!\d)1[3-9]\d{9}(?!\d)/g;
+  const SCRUB_PHONE_RE = /(^|[^\d])1[3-9]\d{9}(?!\d)/g;
   const SCRUB_WX_RE = new RegExp('(?:\u5fae\u4fe1|wx|vx)\s*[:\uff1a]?\s*[a-zA-Z0-9_-]{4,}', 'gi');
   const SCRUB_MONEY_RE = /(?:\u5df2\u4ed8|\u5b9e\u6536|\u62bc\u91d1|\u5b9a\u91d1|\u603b\u4ef7|\u5e94\u4ed8)\s*[:\uff1a]?\s*\d+(?:\.\d+)?\s*\u5143?/gi;
 
@@ -83,7 +83,7 @@ window.PetBossImporter = (function () {
   function sanitizeRemark(raw) {
     let s = String(raw || '').trim();
     if (!s) return { cleaned: '', safety: [], bath: false, medHint: '' };
-    s = s.replace(SCRUB_PHONE_RE, '').replace(SCRUB_WX_RE, '').replace(SCRUB_MONEY_RE, '').replace(SCRUB_FORBIDDEN_RE, '');
+    s = s.replace(SCRUB_PHONE_RE, '$1').replace(SCRUB_WX_RE, '').replace(SCRUB_MONEY_RE, '').replace(SCRUB_FORBIDDEN_RE, '');
     s = s.replace(/[，,、；;\s]{2,}/g, '，').replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '').trim();
 
     const safety = [];
