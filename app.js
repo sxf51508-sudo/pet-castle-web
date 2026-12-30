@@ -971,6 +971,11 @@
     });
 
     container.innerHTML = `
+      <div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#FFFBF2;border-color:var(--gold)">
+        <span style="font-size:13px;font-weight:700;color:var(--burgundy)">📥 从「宠老板」批量导入待到店预约</span>
+        <button class="btn-sm" style="background:var(--burgundy);color:#fff" id="btnRoomsPetBoss">导入宠老板预约</button>
+      </div>
+
       <div class="room-stats">
         <div class="stat-box"><div class="stat-num" style="color:var(--green)">${cntFree}</div><div class="stat-lbl">空闲</div></div>
         <div class="stat-box"><div class="stat-num" style="color:var(--burgundy)">${cntOcc}</div><div class="stat-lbl">已入住</div></div>
@@ -1022,6 +1027,9 @@
       </div>
     `;
 
+    document.getElementById('btnRoomsPetBoss').addEventListener('click', () => {
+      window.PetBossImporter.open({ state, ROOM_MAP, ROOM_CATALOG, openModal, closeModal, showToast, saveState, allocId, genUid, render });
+    });
     const bc = document.getElementById('btnBatchClean');
     if (bc) bc.addEventListener('click', () => {
       Object.keys(state.roomStates).forEach((k) => { state.roomStates[k] = 'NORMAL'; });
@@ -1201,6 +1209,14 @@
       </div>
 
       <div class="card">
+        <h3 class="section-title" style="margin-bottom:8px">📥 导入「宠老板」待到店预约</h3>
+        <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
+          支持离线解析 Excel / CSV 及粘贴文本，全量导入狗区+猫区预约至提前占位，自动清洗隐私与禁用词。
+        </div>
+        <button class="btn-primary" style="width:100%" id="btnSettingsPetBoss">📥 导入宠老板预约</button>
+      </div>
+
+      <div class="card">
         <h3 class="section-title" style="margin-bottom:8px">🤝 同事档案一键互传（安卓/苹果互通）</h3>
         <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
           导出格式与安卓版 100% 兼容（含识别头像），可通过微信互发；导入时仅<b>增量合并</b>，绝不覆盖本机其他在店记录。
@@ -1232,6 +1248,9 @@
       </div>
     `;
 
+    document.getElementById('btnSettingsPetBoss').addEventListener('click', () => {
+      window.PetBossImporter.open({ state, ROOM_MAP, ROOM_CATALOG, openModal, closeModal, showToast, saveState, allocId, genUid, render });
+    });
     document.getElementById('btnShareColleague').addEventListener('click', openColleagueShareModal);
     document.getElementById('btnImportColleague').addEventListener('click', () => document.getElementById('importColleagueInput').click());
     document.getElementById('btnExportFull').addEventListener('click', exportFullBackup);
