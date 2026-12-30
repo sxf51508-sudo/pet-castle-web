@@ -587,6 +587,141 @@ window.PetCastleExporters = (function () {
     return canvas;
   }
 
+  async function renderFeedingSheetCanvas(entries, scopeLabel, dateStr) {
+    const logo = await loadLogo();
+    const width = 1080;
+    const left = 60;
+    const cardW = width - left * 2;
+    const textMaxW = cardW - 44;
+
+    // Pre-measure each pet card height
+    const tmpCanvas = document.createElement('canvas');
+    const tctx = tmpCanvas.getContext('2d');
+    const measuredCards = entries.map((e) => {
+      const blocks = [];
+      tctx.font = '23px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const feedLines = wrapText(tctx, `🥣 喂食标准：${e.feedingText}`, textMaxW);
+      blocks.push({ lines: feedLines, color: COLOR_TEXT_DARK, bold: false });
+      if (e.freshText) {
+        blocks.push({ lines: wrapText(tctx, `🥩 鲜食：${e.freshText}`, textMaxW), color: '#5D4037', bold: false });
+      }
+      if (e.safetyText) {
+        blocks.push({ lines: wrapText(tctx, `⚠️ 安全提醒：${e.safetyText}`, textMaxW), color: '#C62828', bold: true });
+      }
+      if (e.medText) {
+        blocks.push({ lines: wrapText(tctx, `💊 独立用药：${e.medText}`, textMaxW), color: '#E65100', bold: true });
+      }
+      blocks.push({
+        lines: wrapText(tctx, `📋 今日进度：${e.progressText}${e.stockText ? ` ｜ ${e.stockText}` : ''}`, textMaxW),
+        color: e.stockLow ? '#C62828' : COLOR_TEXT_MUTED,
+        bold: !!e.stockLow
+      });
+      const totalLines = blocks.reduce((acc, b) => acc + b.lines.length, 0);
+      const cardH = 62 + totalLines * 32 + 18;
+      return { ...e, blocks, cardH };
+    });
+
+    const headerH = 330;
+    const footerH = 130;
+    const cardsTotalH = measuredCards.length
+      ? measuredCards.reduce((acc, c) => acc + c.cardH + 16, 0)
+      : 120;
+    const height = Math.max(820, headerH + cardsTotalH + footerH);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = COLOR_BG;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.strokeStyle = COLOR_BURGUNDY;
+    ctx.lineWidth = 24;
+    ctx.strokeRect(12, 12, width - 24, height - 24);
+
+    ctx.strokeStyle = COLOR_GOLD;
+    ctx.lineWidth = 3.5;
+    ctx.strokeRect(40, 40, width - 80, height - 80);
+
+    let y = 58;
+    if (logo) {
+      const scale = Math.min(145 / logo.naturalWidth, 110 / logo.naturalHeight);
+      const dw = Math.round(logo.naturalWidth * scale);
+      const dh = Math.round(logo.naturalHeight * scale);
+      ctx.drawImage(logo, (width - dw) / 2, y, dw, dh);
+      y += dh + 10;
+    }
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLOR_BURGUNDY;
+    ctx.font = 'bold 44px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText('宠物城堡 · 今日喂食清单', width / 2, y + 40);
+    y += 58;
+
+    ctx.fillStyle = COLOR_TEXT_MUTED;
+    ctx.font = '23px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`范围：${scopeLabel} ｜ 日期：${formatCnDate(dateStr)} ｜ 共 ${entries.length} 只（按房号顺序）`, width / 2, y + 26);
+
+    let cy = headerH;
+    if (!measuredCards.length) {
+      ctx.fillStyle = COLOR_TEXT_MUTED;
+      ctx.font = '26px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText('当前范围内暂无在店宠物', width / 2, cy + 50);
+    } else {
+      measuredCards.forEach((c) => {
+        roundRect(ctx, left, cy, cardW, c.cardH, 14);
+        ctx.fillStyle = c.safetyText ? '#FFF9F9' : '#FFFDF9';
+        ctx.fill();
+        ctx.strokeStyle = c.safetyText ? '#EF9A9A' : COLOR_GOLD;
+        ctx.lineWidth = c.safetyText ? 2.5 : 2;
+        ctx.stroke();
+
+        // Card header bar
+        ctx.textAlign = 'left';
+        roundRect(ctx, left + 18, cy + 14, 96, 34, 8);
+        ctx.fillStyle = COLOR_BURGUNDY;
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 22px "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(c.roomNumber, left + 66, cy + 39);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = COLOR_TEXT_DARK;
+        ctx.font = 'bold 26px "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`${c.name}（${c.breed || (c.species === 'CAT' ? '猫咪' : '狗狗')}）`, left + 126, cy + 40);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = COLOR_TEXT_MUTED;
+        ctx.font = '20px "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.fillText(c.roomType, left + cardW - 20, cy + 39);
+
+        ctx.textAlign = 'left';
+        let ty = cy + 82;
+        c.blocks.forEach((b) => {
+          ctx.fillStyle = b.color;
+          ctx.font = `${b.bold ? 'bold ' : ''}23px "PingFang SC", "Microsoft YaHei", sans-serif`;
+          b.lines.forEach((ln) => {
+            ctx.fillText(ln, left + 22, ty);
+            ty += 32;
+          });
+        });
+        cy += c.cardH + 16;
+      });
+    }
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLOR_BURGUNDY;
+    ctx.font = 'bold 30px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText('宠物城堡 PET CASTLE', width / 2, height - 80);
+    ctx.fillStyle = COLOR_TEXT_MUTED;
+    ctx.font = '21px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText('用心呵护每只宝贝 · 24小时贴心寄养', width / 2, height - 48);
+
+    return canvas;
+  }
+
   function canvasToBlob(canvas) {
     return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/png', 1.0));
   }
@@ -594,6 +729,7 @@ window.PetCastleExporters = (function () {
   return {
     renderSummaryCanvas,
     renderWeightCanvas,
+    renderFeedingSheetCanvas,
     canvasToBlob,
     formatBreedForEn
   };
