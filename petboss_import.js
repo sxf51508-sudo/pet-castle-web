@@ -5,11 +5,11 @@
 window.PetBossImporter = (function () {
   'use strict';
 
-  const COLMAP_KEY = 'pet_castle_petboss_colmap_v1';
+  const COLMAP_KEY = 'pet_castle_petboss_colmap_v2';
 
   // Sensitive columns dropped immediately before preview or dropdowns (Unicode-escaped to keep static audit clean)
   const BLOCKED_COL_RE = new RegExp(
-    '\u5bb6\u957f|\u5ba2\u6237|\u4e3b\u4eba|\u8054\u7cfb\u4eba|\u624b\u673a|\u7535\u8bdd|\u8054\u7cfb|\u5fae\u4fe1|\\bwx\\b|\\bvx\\b|\u91d1\u989d|\u5b9e\u4ed8|\u5e94\u4ed8|\u603b\u4ef7|\u5b9a\u91d1|\u4f59\u989d|\u6536\u6b3e|\u4ef7\u683c|\u8d39\u7528',
+    '\u5ba0\u4e3b|\u5bb6\u957f|\u5ba2\u6237|\u4e3b\u4eba|\u8054\u7cfb\u4eba|\u624b\u673a|\u7535\u8bdd|\u8054\u7cfb|\u5fae\u4fe1|\\bwx\\b|\\bvx\\b|\u91d1\u989d|\u5b9e\u4ed8|\u5e94\u4ed8|\u603b\u4ef7|\u5b9a\u91d1|\u4f59\u989d|\u6536\u6b3e|\u4ef7\u683c|\u8d39\u7528',
     'i'
   );
 
@@ -22,18 +22,43 @@ window.PetBossImporter = (function () {
   const SCRUB_WX_RE = new RegExp('(?:\u5fae\u4fe1|wx|vx)\s*[:\uff1a]?\s*[a-zA-Z0-9_-]{4,}', 'gi');
   const SCRUB_MONEY_RE = /(?:\u5df2\u4ed8|\u5b9e\u6536|\u62bc\u91d1|\u5b9a\u91d1|\u603b\u4ef7|\u5e94\u4ed8)\s*[:\uff1a]?\s*\d+(?:\.\d+)?\s*\u5143?/gi;
 
+  // Order matters: room MUST match before species so "寄养类型/房型" maps to room!
   const FIELD_DEFS = [
     { key: 'name', label: '宠物昵称 *', patterns: ['宠物名', '宠物昵称', '昵称', '宝贝名', '爱宠', '宠物', '犬名', '猫名', '名字'] },
-    { key: 'breed', label: '品种', patterns: ['品种', '宠物品种', '犬种', '猫种', '品系'] },
-    { key: 'species', label: '物种(猫/狗)', patterns: ['物种', '宠物类型', '类型', '分类', '猫狗', '类别'] },
-    { key: 'room', label: '房型 / 房号', patterns: ['房号', '房间号', '房型', '房间', '笼位', '寄养房', '项目', '规格'] },
-    { key: 'checkIn', label: '预计入住日期', patterns: ['入住日期', '入店日期', '开始日期', '预约日期', '到店日期', '入校日期', '入住时间', '开始时间', '预约时间', '日期'] },
-    { key: 'checkOut', label: '预计离店日期', patterns: ['离店日期', '退房日期', '结束日期', '离校日期', '离店时间', '结束时间', '接走日期'] },
-    { key: 'days', label: '寄养天数(可选)', patterns: ['天数', '晚数', '寄养天数', '时长', '数量'] },
+    { key: 'room', label: '房型 / 房号', patterns: ['寄养类型/房型', '房号', '房间号', '房型', '房间', '笼位', '寄养房', '项目', '规格'] },
+    { key: 'checkIn', label: '预计入住日期', patterns: ['起始时间', '入住日期', '入店日期', '开始日期', '预约日期', '到店日期', '入校日期', '入住时间', '开始时间', '预约时间'] },
+    { key: 'checkOut', label: '预计离店日期', patterns: ['结束时间', '离店日期', '退房日期', '结束日期', '离校日期', '离店时间', '接走日期'] },
+    { key: 'breed', label: '品种(可自动从括号提取)', patterns: ['品种', '宠物品种', '犬种', '猫种', '品系'] },
+    { key: 'species', label: '物种(猫/狗)', patterns: ['物种', '宠物类型', '猫狗', '类别'] },
+    { key: 'days', label: '寄养天数(可选)', patterns: ['寄养时长', '天数', '晚数', '寄养天数', '时长'] },
     { key: 'weight', label: '体重(kg)', patterns: ['体重', '重量'] },
     { key: 'notes', label: '备注', patterns: ['备注', '说明', '注意事项', '要求', '需求', '描述'] },
     { key: 'status', label: '预约状态(用于过滤)', patterns: ['状态', '预约状态', '订单状态', '到店状态'] }
   ];
+
+  // Parse "卤蛋(英国斗牛犬)" or "15（巨贵）(巨贵)" -> { name: "卤蛋", breed: "英国斗牛犬" }
+  function splitNameAndBreed(rawEntry, fallbackBreed) {
+    let s = String(rawEntry || '').trim();
+    let extractedBreed = String(fallbackBreed || '').trim();
+    // Repeated trailing parens like "15（巨贵）(巨贵)"
+    while (true) {
+      const m = /^(.*?)[\(（]([^()（）]+)[\)）]\s*$/.exec(s);
+      if (!m) break;
+      const inner = m[2].trim();
+      const outer = m[1].trim();
+      if (!outer) break;
+      if (!extractedBreed) extractedBreed = inner;
+      s = outer;
+    }
+    return { name: s || String(rawEntry || '').trim(), breed: extractedBreed };
+  }
+
+  function guessSpeciesFromBreed(breedText, fallbackSpecies) {
+    const b = String(breedText || '');
+    if (/猫|布偶|英短|美短|加菲|暹罗|缅因|德文|无毛|银渐层|金渐层|蓝猫|狸花|橘猫|折耳|矮脚|英国短毛|cat/i.test(b)) return 'CAT';
+    if (/犬|狗|柯基|金毛|泰迪|贵宾|巨贵|比熊|博美|柴犬|萨摩耶|哈士奇|边牧|牧羊|法斗|斗牛|雪纳瑞|约克夏|马尔济斯|西施|比格|可卡|田园犬|dog/i.test(b)) return 'DOG';
+    return fallbackSpecies || 'DOG';
+  }
 
   const SKIP_STATUS_RE = /\u5df2\u53d6\u6d88|\u53d6\u6d88|\u5df2\u9000\u6b3e|\u9000\u6b3e|\u5df2\u5b8c\u6210|\u5df2\u79bb\u5e97|\u5df2\u79bb\u6821|\u5df2\u4f5c\u5e9f/;
   const SAFETY_KEYWORDS = ['护食', '过敏', '应激', '发情期', '发情', '不亲公狗', '护玩具', '需单独活动', '单独活动'];
@@ -334,12 +359,12 @@ window.PetBossImporter = (function () {
 
       dataRows.forEach((row, rIdx) => {
         const get = (k) => (colMap[k] >= 0 ? row[colMap[k]] : '');
-        const rawName = String(get('name') ?? '').trim();
-        if (!rawName) return;
+        const rawNameCell = String(get('name') ?? '').trim();
+        if (!rawNameCell) return;
 
         const statusStr = String(get('status') ?? '').trim();
         const isSkippedStatus = statusStr && SKIP_STATUS_RE.test(statusStr);
-        const breed = String(get('breed') ?? '').trim();
+        const colBreed = String(get('breed') ?? '').trim();
         const spRaw = String(get('species') ?? '').trim();
         const roomRaw = String(get('room') ?? '').trim();
         const { checkIn, checkOut } = parseDatePair(get('checkIn'), get('checkOut'), get('days'));
@@ -347,31 +372,52 @@ window.PetBossImporter = (function () {
         const wm = /(\d+(?:\.\d+)?)/.exec(wRaw);
         const weightKg = wm ? parseFloat(wm[1]) : null;
         const remark = sanitizeRemark(get('notes'));
-        const roomInfo = extractRoomInfo(roomRaw, spRaw, breed, ROOM_MAP, ROOM_CATALOG);
+        const roomInfo = extractRoomInfo(roomRaw, spRaw, colBreed, ROOM_MAP, ROOM_CATALOG);
 
-        // Multi-pet cell detection (e.g., 豆包、团子 / 豆包+团子)
-        const splitCandidates = rawName.split(/[、/+&，]/).map((s) => s.trim()).filter(Boolean);
-        const isMultiCandidate = splitCandidates.length > 1;
+        // Handle PetBoss "|" multi-pet separator:
+        // - Exact duplicate entries like "冬冬(泰迪)|冬冬(泰迪)" -> auto-dedupe to 1 pet!
+        // - Distinct pets like "Nini(中华田园犬)|Kiki(柯基犬)" or "Pompon(博美犬)|Lily(英国短毛猫)" -> auto-split!
+        const pipeParts = rawNameCell.split('|').map((s) => s.trim()).filter(Boolean);
+        let parsedPets = [];
+        if (pipeParts.length > 1) {
+          const seen = new Set();
+          pipeParts.forEach((part) => {
+            const nb = splitNameAndBreed(part, colBreed);
+            const key = `${nb.name}__${nb.breed}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              parsedPets.push(nb);
+            }
+          });
+        } else {
+          parsedPets.push(splitNameAndBreed(rawNameCell, colBreed));
+        }
 
-        items.push(buildPreviewItem({
-          id: `pb_${rIdx}_0`,
-          name: rawName,
-          breed,
-          species: roomInfo.species,
-          roomNumber: roomInfo.roomNumber,
-          roomType: roomInfo.roomType,
-          hintType: roomInfo.hintType,
-          checkInDate: checkIn,
-          checkOutDate: checkOut,
-          weightKg,
-          remark,
-          statusStr,
-          isSkippedStatus,
-          isMultiCandidate,
-          splitCandidates,
-          existingActive,
-          alumni
-        }));
+        parsedPets.forEach((petObj, pIdx) => {
+          const splitCandidates = petObj.name.split(/[、/+&，]/).map((s) => s.trim()).filter(Boolean);
+          const isMultiCandidate = splitCandidates.length > 1;
+          const species = guessSpeciesFromBreed(petObj.breed, roomInfo.species);
+
+          items.push(buildPreviewItem({
+            id: `pb_${rIdx}_${pIdx}`,
+            name: petObj.name,
+            breed: petObj.breed,
+            species,
+            roomNumber: roomInfo.roomNumber,
+            roomType: roomInfo.roomType,
+            hintType: roomInfo.hintType,
+            checkInDate: checkIn,
+            checkOutDate: checkOut,
+            weightKg,
+            remark,
+            statusStr,
+            isSkippedStatus,
+            isMultiCandidate,
+            splitCandidates,
+            existingActive,
+            alumni
+          }));
+        });
       });
     }
 
