@@ -287,24 +287,9 @@ window.PetCastleDoorSlip = (function () {
     ];
 
     fourSlots.forEach((slot, idx) => {
-      if (!slot) return; // null = leave empty white space
+      if (!slot) return; // null = leave completely blank pure white space
       drawSlip(ctx, slot, coords[idx][0], coords[idx][1], SLIP_W, SLIP_H, logoImg);
     });
-
-    // Subtle dashed cut guides in the center gutters
-    ctx.save();
-    ctx.strokeStyle = '#BBBBBB';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([12, 10]);
-    const midX = PAGE_W / 2;
-    const midY = PAGE_H / 2;
-    ctx.beginPath();
-    ctx.moveTo(midX, 32);
-    ctx.lineTo(midX, PAGE_H - 32);
-    ctx.moveTo(32, midY);
-    ctx.lineTo(PAGE_W - 32, midY);
-    ctx.stroke();
-    ctx.restore();
 
     return canvas;
   }
@@ -403,7 +388,7 @@ window.PetCastleDoorSlip = (function () {
     const unprintedNew = checkedIn.filter((p) => p.checkInDate === today && !p.doorSlipPrinted);
 
     let filter = presetFilter || (unprintedNew.length ? 'UNPRINTED_NEW' : 'CHECKED_IN');
-    let fillBlankSpare = true;
+    let fillBlankSpare = false;
     const selectedIds = new Set();
 
     const getListForFilter = (f) => {
@@ -459,7 +444,7 @@ window.PetCastleDoorSlip = (function () {
 
         <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:12px;color:var(--text)">
           <input type="checkbox" id="dsFillBlank" ${fillBlankSpare ? 'checked' : ''} />
-          不满 4 只时，其余空位印成「空白手写备用入房单」（省纸）
+          空位印空白手写备用单（默认不勾选 = 其余位置完全纯白不印）
         </label>
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
