@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pet-castle-v8';
+const CACHE_NAME = 'pet-castle-v9';
 const ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const ASSETS = [
   './xlsx.mini.min.js',
   './media_db.js',
   './petboss_import.js',
+  './door_slip.js',
   './app.js',
   './exporters.js',
   './manifest.webmanifest',
