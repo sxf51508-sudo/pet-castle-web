@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pet-castle-v9';
+const CACHE_NAME = 'pet-castle-v10';
 const ASSETS = [
   './',
   './index.html',
