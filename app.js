@@ -405,6 +405,15 @@
       const names = todayNew.map((p) => `${p.roomNumber} ${p.name}`).join('、');
       alerts.push(`<div class="alert-pill gold"><span>✨ <b>今日新入住</b>：${esc(names)}（记得入校检查与物品登记）</span></div>`);
     }
+    const unprintedNew = active.filter((p) => p.checkInDate === today && !p.doorSlipPrinted);
+    if (unprintedNew.length) {
+      const names = unprintedNew.map((p) => `${p.roomNumber} ${p.name}`).join('、');
+      alerts.push(`
+        <div class="alert-pill warn">
+          <span>🖨️ <b>今日有 ${unprintedNew.length} 只新入住未导出房门小纸条</b>：${esc(names)}</span>
+          <button class="btn-sm" style="background:var(--burgundy);color:#fff" id="btnBannerDoorSlip">一键导出</button>
+        </div>`);
+    }
     const lowStockPets = active.filter((p) => computeStockStatus(p).anyWarn);
     if (lowStockPets.length) {
       const names = lowStockPets.map((p) => `${p.roomNumber} ${p.name}`).join('、');
@@ -465,6 +474,7 @@
       ${alerts.length ? `<div class="alert-strip">${alerts.join('')}</div>` : ''}
       <div class="top-tools">
         <input class="search-input" id="todaySearch" placeholder="搜房号 / 昵称 / 品种..." value="${esc(ui.search)}" />
+        <button class="btn-batch" style="background:#5C3A21;color:#FFF" id="btnDoorSlip">🖨️ 小纸条</button>
         <button class="btn-batch" style="background:var(--gold);color:#3A160B" id="btnFeedingSheet">🥣 喂食清单</button>
         <button class="btn-batch" id="btnBatchExport">批量小结 (${filledCount}/${active.length})</button>
       </div>
@@ -504,9 +514,10 @@
       if (p) {
         p.status = 'CHECKED_IN';
         p.checkInDate = localDateStr();
+        p.doorSlipPrinted = false;
         state.roomStates[p.roomNumber] = 'NORMAL';
         saveState();
-        showToast(`${p.name} 已确认到店入住 ${p.roomNumber}`);
+        showToast(`${p.name} 已确认到店入住 ${p.roomNumber}，记得导出房门小纸条`);
         render();
       }
     }));
@@ -515,6 +526,12 @@
 
     const sInput = document.getElementById('todaySearch');
     sInput.addEventListener('input', (e) => { ui.search = e.target.value; render(); });
+    const openDoorSlip = (opts = {}) => window.PetCastleDoorSlip.openModalUI({
+      state, localDateStr, esc, openModal, closeModal, showToast, saveState, render, ...opts
+    });
+    const bds = document.getElementById('btnBannerDoorSlip');
+    if (bds) bds.addEventListener('click', () => openDoorSlip({ presetFilter: 'UNPRINTED_NEW' }));
+    document.getElementById('btnDoorSlip').addEventListener('click', () => openDoorSlip());
     document.getElementById('btnFeedingSheet').addEventListener('click', openFeedingSheetModal);
     document.getElementById('btnBatchExport').addEventListener('click', openBatchExportModal);
 
@@ -970,10 +987,21 @@
       else cntFree++;
     });
 
+    const todayRooms = localDateStr();
+    const unprintedRooms = active.filter((p) => p.checkInDate === todayRooms && !p.doorSlipPrinted);
+
     container.innerHTML = `
+      ${unprintedRooms.length ? `
+        <div class="alert-pill warn" style="margin-bottom:8px">
+          <span>🖨️ <b>今日有 ${unprintedRooms.length} 只新入住未导出小纸条</b>：${esc(unprintedRooms.map((p) => `${p.roomNumber} ${p.name}`).join('、'))}</span>
+          <button class="btn-sm" style="background:var(--burgundy);color:#fff" id="btnRoomsDoorSlipBanner">一键导出</button>
+        </div>` : ''}
       <div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#FFFBF2;border-color:var(--gold)">
-        <span style="font-size:13px;font-weight:700;color:var(--burgundy)">📥 从「宠老板」批量导入待到店预约</span>
-        <button class="btn-sm" style="background:var(--burgundy);color:#fff" id="btnRoomsPetBoss">导入宠老板预约</button>
+        <span style="font-size:13px;font-weight:700;color:var(--burgundy)">📥 宠老板预约导入 / 🖨️ 房门小纸条</span>
+        <div style="display:flex;gap:6px">
+          <button class="btn-sm" style="background:#5C3A21;color:#fff" id="btnRoomsDoorSlip">🖨️ 小纸条</button>
+          <button class="btn-sm" style="background:var(--burgundy);color:#fff" id="btnRoomsPetBoss">导入宠老板</button>
+        </div>
       </div>
 
       <div class="room-stats">
@@ -1030,6 +1058,12 @@
     document.getElementById('btnRoomsPetBoss').addEventListener('click', () => {
       window.PetBossImporter.open({ state, ROOM_MAP, ROOM_CATALOG, openModal, closeModal, showToast, saveState, allocId, genUid, render });
     });
+    const openRoomsDS = (opts = {}) => window.PetCastleDoorSlip.openModalUI({
+      state, localDateStr, esc, openModal, closeModal, showToast, saveState, render, ...opts
+    });
+    document.getElementById('btnRoomsDoorSlip').addEventListener('click', () => openRoomsDS());
+    const rbds = document.getElementById('btnRoomsDoorSlipBanner');
+    if (rbds) rbds.addEventListener('click', () => openRoomsDS({ presetFilter: 'UNPRINTED_NEW' }));
     const bc = document.getElementById('btnBatchClean');
     if (bc) bc.addEventListener('click', () => {
       Object.keys(state.roomStates).forEach((k) => { state.roomStates[k] = 'NORMAL'; });
@@ -1293,6 +1327,38 @@
         </div>
       </div>
 
+      ${!isEdit && !tpl ? '<div id="alumniSuggestBox"></div>' : ''}
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">性别（选填，用于入房单）</label>
+          <select class="form-select" id="fGender">
+            <option value="" ${!src.gender ? 'selected' : ''}>未填</option>
+            <option value="公" ${src.gender === '公' ? 'selected' : ''}>公（弟弟）</option>
+            <option value="母" ${src.gender === '母' ? 'selected' : ''}>母（妹妹）</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">颜色 / 毛色（选填）</label>
+          <input class="form-input" id="fColor" value="${esc(src.color || '')}" placeholder="如：奶油色 / 三花" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">年龄（选填）</label>
+          <input class="form-input" id="fAge" value="${esc(src.age || '')}" placeholder="如：2岁 / 8个月" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">绝育状态（选填）</label>
+          <select class="form-select" id="fNeutered">
+            <option value="" ${!src.neutered ? 'selected' : ''}>未填（纸条留空手勾）</option>
+            <option value="YES" ${src.neutered === 'YES' ? 'selected' : ''}>已绝育（是 ☑）</option>
+            <option value="NO" ${src.neutered === 'NO' ? 'selected' : ''}>未绝育（否 ☑）</option>
+          </select>
+        </div>
+      </div>
+
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">房号（自动匹配房型）*</label>
@@ -1381,6 +1447,7 @@
         <div class="opt-grid" id="careGrid">
           ${CARE_OPTIONS.map((t) => `<button type="button" class="opt-btn ${selectedCare.has(t) ? 'selected' : ''}" data-val="${t}">${t}</button>`).join('')}
         </div>
+        <input class="form-input" style="margin-top:6px" id="fCareNote" value="${esc(src.careNote || '')}" placeholder="护理补充（选填，打印进小纸条「2.护理」，如：隔天梳毛、擦泪痕）" />
       </div>
 
       <div class="card" style="padding:10px 12px;background:#FFFBF2">
@@ -1463,11 +1530,71 @@
       </button>
     `, (body) => {
       let mode = 'CHECKED_IN';
+      let matchedAlumniUid = tpl?.petUid || null;
+      let matchedAlumniStayCount = tpl ? (tpl.stayCount || 1) : 0;
       const mNow = body.querySelector('#modeNow');
       const mRes = body.querySelector('#modeRes');
       if (mNow && mRes) {
         mNow.addEventListener('click', () => { mode = 'CHECKED_IN'; mNow.classList.add('selected'); mRes.classList.remove('selected'); });
         mRes.addEventListener('click', () => { mode = 'RESERVED'; mRes.classList.add('selected'); mNow.classList.remove('selected'); });
+      }
+
+      // Name + Breed dual-condition alumni auto-suggest (prevents duplicate-name mix-ups)
+      const suggestBox = body.querySelector('#alumniSuggestBox');
+      if (suggestBox) {
+        const fNameEl = body.querySelector('#fName');
+        const fBreedEl = body.querySelector('#fBreed');
+        const checkAlumniSuggest = () => {
+          const nm = (fNameEl.value || '').trim().toLowerCase();
+          const br = (fBreedEl.value || '').trim().toLowerCase();
+          if (!nm || !br) { suggestBox.innerHTML = ''; return; }
+          const hit = getAlumni().find((a) => {
+            const an = (a.name || '').trim().toLowerCase();
+            const ab = (a.breed || '').trim().toLowerCase();
+            return an === nm && ab && (ab === br || ab.includes(br) || br.includes(ab));
+          });
+          if (!hit) { suggestBox.innerHTML = ''; return; }
+          suggestBox.innerHTML = `
+            <div class="card" style="padding:10px 12px;margin-bottom:10px;background:#FFFBF2;border-color:var(--gold);display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <div style="font-size:12.5px;line-height:1.45">
+                <b style="color:var(--burgundy)">🐾 发现历史老客：${esc(hit.name)}（${esc(hit.breed)}）</b><br/>
+                <span style="color:var(--muted)">曾住 ${esc(hit.roomNumber)} · 共来过 ${hit.stayCount || 1} 次（不带旧物品图与旧余粮）</span>
+              </div>
+              <button type="button" class="btn-sm" style="background:var(--burgundy);color:#fff;white-space:nowrap" id="btnApplyAlumniHit">一键填入</button>
+            </div>`;
+          suggestBox.querySelector('#btnApplyAlumniHit').addEventListener('click', () => {
+            matchedAlumniUid = hit.petUid || null;
+            matchedAlumniStayCount = hit.stayCount || 1;
+            body.querySelector('#fGender').value = hit.gender || '';
+            body.querySelector('#fColor').value = hit.color || '';
+            body.querySelector('#fAge').value = hit.age || '';
+            body.querySelector('#fNeutered').value = hit.neutered || '';
+            if (hit.checkInWeightKg != null) body.querySelector('#fWeight').value = hit.checkInWeightKg;
+            body.querySelector('#fMeals').value = String(hit.mealsPerDay ?? 2);
+            body.querySelector('#fPortion').value = hit.portionPerMeal || '';
+            body.querySelector('#fFeedNote').value = hit.feedingNotes || '';
+            body.querySelector('#fMed').value = hit.medicationNote || '';
+            body.querySelector('#fSpecial').value = hit.specialInstruction || '';
+            body.querySelector('#fCareNote').value = hit.careNote || '';
+            body.querySelector('#fPreferEn').checked = !!hit.preferEnglishSummary;
+            const applyTagSet = (gridId, setObj, csv) => {
+              setObj.clear();
+              splitTags(csv).forEach((t) => setObj.add(t));
+              body.querySelectorAll(`#${gridId} .opt-btn`).forEach((b) => b.classList.toggle('selected', setObj.has(b.dataset.val)));
+            };
+            applyTagSet('procGrid', selectedProc, hit.processingTags);
+            applyTagSet('safetyGrid', selectedSafety, hit.safetyTags);
+            applyTagSet('careGrid', selectedCare, hit.careItems);
+            if (hit.avatarDataUrl) {
+              chosenAvatar = hit.avatarDataUrl;
+              body.querySelector('#avatarPrevWrap').innerHTML = `<img src="${chosenAvatar}" class="pet-avatar" />`;
+            }
+            suggestBox.innerHTML = `<div style="font-size:12px;color:var(--green);font-weight:700;margin-bottom:8px">✓ 已填入老客「${esc(hit.name)}」上次档案（年龄、体重与房号可按本次微调）</div>`;
+            showToast(`已填入老客 ${hit.name} 的上次记录`);
+          });
+        };
+        fNameEl.addEventListener('input', checkAlumniSuggest);
+        fBreedEl.addEventListener('input', checkAlumniSuggest);
       }
 
       const unc = body.querySelector('#fUncertain');
@@ -1548,6 +1675,10 @@
         const payload = {
           name,
           breed: body.querySelector('#fBreed').value.trim(),
+          gender: body.querySelector('#fGender').value,
+          color: body.querySelector('#fColor').value.trim(),
+          age: body.querySelector('#fAge').value.trim(),
+          neutered: body.querySelector('#fNeutered').value,
           species: rDef.species,
           roomNumber: rn,
           roomType: rDef.roomType,
@@ -1565,6 +1696,7 @@
           safetyTags: Array.from(selectedSafety).join(','),
           specialInstruction: body.querySelector('#fSpecial').value.trim(),
           careItems: Array.from(selectedCare).join(','),
+          careNote: body.querySelector('#fCareNote').value.trim(),
           preCheckoutBath: body.querySelector('#fBath').checked,
           preferEnglishSummary: body.querySelector('#fPreferEn').checked,
           foodStockMode: foodMode,
@@ -1587,16 +1719,17 @@
         } else {
           state.stays.push({
             id: allocId(),
-            petUid: tpl?.petUid || genUid(),
+            petUid: matchedAlumniUid || genUid(),
             status: mode,
             lowFoodAlert: false,
             keyObservation: false,
             checkInReminderDone: false,
-            stayCount: tpl ? (tpl.stayCount || 1) + 1 : 1,
+            doorSlipPrinted: false,
+            stayCount: matchedAlumniStayCount ? matchedAlumniStayCount + 1 : 1,
             ...payload
           });
           if (mode === 'CHECKED_IN') state.roomStates[rn] = 'NORMAL';
-          showToast(mode === 'RESERVED' ? `已为 ${name} 预约 ${rn}` : `${name} 已办理入住 ${rn}`);
+          showToast(mode === 'RESERVED' ? `已为 ${name} 预约 ${rn}` : `${name} 已办理入住 ${rn}（记得导出房门小纸条）`);
         }
         saveState();
         closeModal();
@@ -1616,6 +1749,7 @@
       <div class="card">
         <div style="font-size:13.5px;line-height:1.7">
           <b>品种</b>：${esc(pet.breed || (pet.species === 'CAT' ? '猫' : '狗'))} ｜ <b>房型</b>：${esc(pet.roomType)}<br/>
+          ${(pet.gender || pet.color || pet.age || pet.neutered) ? `<b>档案</b>：${esc([pet.gender ? '性别:' + pet.gender : '', pet.color ? '颜色:' + pet.color : '', pet.age ? '年龄:' + pet.age : '', pet.neutered === 'YES' ? '已绝育' : pet.neutered === 'NO' ? '未绝育' : ''].filter(Boolean).join(' ｜ '))}<br/>` : ''}
           <b>入住</b>：${esc(pet.checkInDate)} ｜ <b>离校</b>：${esc(pet.checkOutDate || '暂不确定')}<br/>
           <b>入校体重</b>：${pet.checkInWeightKg != null ? `${pet.checkInWeightKg} kg` : '未录'} ｜ <b>约洗澡</b>：${pet.preCheckoutBath ? '是' : '否'}
         </div>
@@ -1623,6 +1757,7 @@
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px">
             <button class="btn-outline" id="btnEditPet">✏️ 修改标准/日期</button>
             ${pet.status === 'CHECKED_IN' ? '<button class="btn-gold" id="btnSwapRoom">🔄 一键换房</button>' : '<button class="btn-primary" id="btnArriveNow">✅ 确认到店</button>'}
+            <button class="btn-outline" style="grid-column:span 2;border-color:#5C3A21;color:#5C3A21" id="btnPetDoorSlip">🖨️ 导出房门小纸条（${pet.doorSlipPrinted ? '已导出，可重打' : '待打印'}）</button>
             ${pet.status === 'CHECKED_IN'
               ? '<button class="btn-danger" style="grid-column:span 2" id="btnCheckout">🚪 办理 / 提前离校</button>'
               : '<button class="btn-danger" style="grid-column:span 2" id="btnCancelRes">取消预约</button>'}
@@ -1673,8 +1808,17 @@
       if (bArr) bArr.addEventListener('click', () => {
         pet.status = 'CHECKED_IN';
         pet.checkInDate = localDateStr();
+        pet.doorSlipPrinted = false;
         state.roomStates[pet.roomNumber] = 'NORMAL';
-        saveState(); closeModal(); showToast(`${pet.name} 已转为在住`); render();
+        saveState(); closeModal(); showToast(`${pet.name} 已转为在住，记得导出房门小纸条`); render();
+      });
+
+      const bSlip = body.querySelector('#btnPetDoorSlip');
+      if (bSlip) bSlip.addEventListener('click', () => {
+        window.PetCastleDoorSlip.openModalUI({
+          state, localDateStr, esc, openModal, closeModal, showToast, saveState, render,
+          presetPetIds: [pet.id], presetFilter: pet.status === 'RESERVED' ? 'RESERVED' : 'CHECKED_IN'
+        });
       });
 
       const bOut = body.querySelector('#btnCheckout');
