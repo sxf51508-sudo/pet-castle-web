@@ -380,7 +380,7 @@
     const alerts = [];
     const todayOut = active.filter((p) => p.checkOutDate === today);
     const tmrOut = active.filter((p) => p.checkOutDate === tomorrow);
-    const todayRes = reserved.filter((p) => p.checkInDate <= today);
+    const todayRes = reserved.filter((p) => !isExpiredReservation2Plus(p, today) && p.checkInDate <= today);
     const todayNew = active.filter((p) => p.checkInDate === today && !p.checkInReminderDone);
     const isFriday = new Date().getDay() === 5;
 
@@ -394,10 +394,15 @@
     }
     if (todayRes.length) {
       todayRes.forEach((p) => {
+        const overdue1 = isOverdueReservation1Day(p, today);
         alerts.push(`
-          <div class="alert-pill info">
-            <span>📅 <b>今日预约到店</b>：${esc(p.roomNumber)} ${esc(p.name)}（${esc(p.breed || (p.species === 'CAT' ? '猫' : '狗'))}）</span>
-            <button class="btn-sm" style="background:var(--blue);color:#fff" data-confirm-arrive="${p.id}">确认到店</button>
+          <div class="alert-pill ${overdue1 ? 'warn' : 'info'}" style="flex-wrap:wrap;gap:6px">
+            <span>${overdue1 ? '⚠️ <b>逾期 1 天未到</b>' : '📅 <b>今日预约到店</b>'}：${esc(p.roomNumber)} ${esc(p.name)}（${esc(p.breed || (p.species === 'CAT' ? '猫' : '狗'))}）</span>
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              <button class="btn-sm" style="background:var(--blue);color:#fff" data-confirm-arrive="${p.id}">确认到店</button>
+              <button class="btn-sm" style="background:var(--gold);color:#3A160B" data-reschedule-res="${p.id}">📅 推迟改期</button>
+              <button class="btn-sm" style="background:var(--red-bg);color:var(--red)" data-del-res="${p.id}">删除不来了</button>
+            </div>
           </div>`);
       });
     }
@@ -514,10 +519,23 @@
       if (p) {
         p.status = 'CHECKED_IN';
         p.checkInDate = localDateStr();
-        p.doorSlipPrinted = false;
+        p.doorSlipPrinted = !!p.doorSlipPrinted;
         state.roomStates[p.roomNumber] = 'NORMAL';
         saveState();
-        showToast(`${p.name} 已确认到店入住 ${p.roomNumber}，记得导出房门小纸条`);
+        showToast(p.doorSlipPrinted ? `${p.name} 已确认到店入住 ${p.roomNumber}（小纸条已提前打印）` : `${p.name} 已确认到店入住 ${p.roomNumber}，记得导出房门小纸条`);
+        render();
+      }
+    }));
+    container.querySelectorAll('[data-reschedule-res]').forEach((el) => el.addEventListener('click', () => {
+      const p = state.stays.find((x) => x.id === Number(el.dataset.rescheduleRes));
+      if (p) openRescheduleReservationModal(p);
+    }));
+    container.querySelectorAll('[data-del-res]').forEach((el) => el.addEventListener('click', () => {
+      const p = state.stays.find((x) => x.id === Number(el.dataset.delRes));
+      if (p && window.confirm(`确认删除「${p.roomNumber} ${p.name}」的预约并释放房位吗？`)) {
+        state.stays = state.stays.filter((x) => x.id !== p.id);
+        saveState();
+        showToast(`已删除 ${p.name} 的预约`);
         render();
       }
     }));
@@ -966,10 +984,116 @@
     });
   }
 
+  function daysDiffIso(fromIso, toIso) {
+    if (!fromIso || !toIso) return 0;
+    const a = new Date(fromIso + 'T00:00:00');
+    const b = new Date(toIso + 'T00:00:00');
+    if (isNaN(a.getTime()) || isNaN(b.getTime())) return 0;
+    return Math.round((b.getTime() - a.getTime()) / 86400000);
+  }
+  function shiftIsoDate(iso, deltaDays) {
+    if (!iso) return null;
+    const d = new Date(iso + 'T00:00:00');
+    if (isNaN(d.getTime())) return null;
+    d.setDate(d.getDate() + deltaDays);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  function isExpiredReservation2Plus(stay, today) {
+    if (stay.status !== 'RESERVED') return false;
+    if (stay.checkOutDate && stay.checkOutDate < today) return true;
+    return daysDiffIso(stay.checkInDate, today) >= 2;
+  }
+  function isOverdueReservation1Day(stay, today) {
+    if (stay.status !== 'RESERVED' || isExpiredReservation2Plus(stay, today)) return false;
+    return daysDiffIso(stay.checkInDate, today) === 1;
+  }
+  function openRescheduleReservationModal(pet, onDone) {
+    const today = localDateStr();
+    const defaultNewIn = shiftIsoDate(today, 1) || today;
+    const origDuration = pet.checkOutDate ? Math.max(1, daysDiffIso(pet.checkInDate, pet.checkOutDate)) : null;
+    const defaultNewOut = origDuration ? shiftIsoDate(defaultNewIn, origDuration) : '';
+    openModal(`📅 推迟预约日期 · ${pet.roomNumber} ${pet.name}`, `
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
+        原预约：${esc(pet.checkInDate)} ~ ${esc(pet.checkOutDate || '暂不确定')}${origDuration ? `（共 ${origDuration} 天，改入住日会自动同步顺延离校日）` : ''}
+      </div>
+      <div class="form-group">
+        <label class="form-label">新的预计入住日期 *</label>
+        <input class="form-input" type="date" id="rsNewIn" value="${defaultNewIn}" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">新的预计离校日期（选填）</label>
+        <input class="form-input" type="date" id="rsNewOut" value="${defaultNewOut || ''}" />
+      </div>
+      <button class="btn-primary" style="width:100%" id="btnSaveReschedule">确认顺延预约</button>
+    `, (body) => {
+      const inEl = body.querySelector('#rsNewIn');
+      const outEl = body.querySelector('#rsNewOut');
+      inEl.addEventListener('change', () => {
+        if (origDuration && inEl.value) {
+          outEl.value = shiftIsoDate(inEl.value, origDuration) || '';
+        }
+      });
+      body.querySelector('#btnSaveReschedule').addEventListener('click', () => {
+        if (!inEl.value) { showToast('请选择新的入住日期'); return; }
+        pet.checkInDate = inEl.value;
+        pet.checkOutDate = outEl.value || null;
+        saveState();
+        closeModal();
+        showToast(`已将 ${pet.name} 推迟至 ${pet.checkInDate}`);
+        render();
+        if (typeof onDone === 'function') onDone();
+      });
+    });
+  }
+  function openExpiredReservationsModal(expiredList) {
+    openModal(`⏰ 过期未到预约（${expiredList.length} 条 · 已自动释放房间）`, `
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
+        超过预计入住日 2 天以上（或已过离校日）的预约已自动移出房态，不再占房。您可以选择推迟改期或直接删除：
+      </div>
+      ${expiredList.map((p) => `
+        <div class="card" style="padding:10px 12px;margin-bottom:8px">
+          <div style="font-size:13.5px;font-weight:700;color:var(--burgundy)">${esc(p.roomNumber)} ${esc(p.name)}（${esc(p.breed || (p.species === 'CAT' ? '猫' : '狗'))}）</div>
+          <div style="font-size:12px;color:var(--muted);margin:3px 0 8px">原预约：${esc(p.checkInDate)} ~ ${esc(p.checkOutDate || '暂不确定')}</div>
+          <div style="display:flex;gap:6px">
+            <button class="btn-sm" style="background:var(--gold);color:#3A160B;flex:1" data-exp-resched="${p.id}">📅 推迟改期</button>
+            <button class="btn-sm" style="background:var(--red-bg);color:var(--red);flex:1" data-exp-del="${p.id}">🗑️ 删除不来了</button>
+          </div>
+        </div>
+      `).join('')}
+      ${expiredList.length > 1 ? '<button class="btn-danger" style="width:100%;margin-top:4px" id="btnClearAllExp">🗑️ 一键全部删除</button>' : ''}
+    `, (body) => {
+      body.querySelectorAll('[data-exp-resched]').forEach((b) => b.addEventListener('click', () => {
+        const p = state.stays.find((x) => x.id === Number(b.dataset.expResched));
+        if (p) openRescheduleReservationModal(p);
+      }));
+      body.querySelectorAll('[data-exp-del]').forEach((b) => b.addEventListener('click', () => {
+        const id = Number(b.dataset.expDel);
+        state.stays = state.stays.filter((x) => x.id !== id);
+        saveState();
+        showToast('已删除该过期预约');
+        closeModal();
+        render();
+      }));
+      const clearAll = body.querySelector('#btnClearAllExp');
+      if (clearAll) clearAll.addEventListener('click', () => {
+        if (!window.confirm(`确认一键删除全部 ${expiredList.length} 条过期预约吗？`)) return;
+        const ids = new Set(expiredList.map((x) => x.id));
+        state.stays = state.stays.filter((x) => !ids.has(x.id));
+        saveState();
+        showToast(`已清空 ${ids.size} 条过期预约`);
+        closeModal();
+        render();
+      });
+    });
+  }
+
   // ===== 8. TAB 2: 房态看板 (81 间) =====
   function renderRoomsTab(container) {
+    const todayRooms = localDateStr();
     const active = getCheckedIn();
-    const reserved = getReserved();
+    const allReserved = getReserved();
+    const expiredReserved = allReserved.filter((p) => isExpiredReservation2Plus(p, todayRooms));
+    const reserved = allReserved.filter((p) => !isExpiredReservation2Plus(p, todayRooms));
 
     const occByRoom = {};
     active.forEach((p) => { (occByRoom[p.roomNumber] ||= []).push(p); });
@@ -990,8 +1114,27 @@
       else cntFree++;
     });
 
-    const todayRooms = localDateStr();
+    const dogPetsTotal = active.filter((p) => p.species === 'DOG').length;
+    const catPetsTotal = active.filter((p) => p.species === 'CAT').length;
     const unprintedRooms = active.filter((p) => p.checkInDate === todayRooms && !p.doorSlipPrinted);
+
+    const typeStatHtml = ROOM_TYPES.map((t) => {
+      const tRooms = ROOM_CATALOG.filter((r) => r.roomType === t);
+      const tTotal = tRooms.length;
+      const isCatType = tRooms[0]?.species === 'CAT';
+      let tOccRooms = 0, tFreeRooms = 0, tPets = 0;
+      tRooms.forEach((r) => {
+        const occ = occByRoom[r.roomNumber] || [];
+        if (occ.length) { tOccRooms++; tPets += occ.length; }
+        else if (state.roomStates[r.roomNumber] !== 'TO_DISINFECT' && !(resByRoom[r.roomNumber]?.length)) tFreeRooms++;
+      });
+      const isSel = ui.roomType === t;
+      return `
+        <button class="chip ${isSel ? 'active' : ''}" data-rtype="${t}" style="display:flex;flex-direction:column;align-items:flex-start;padding:6px 10px;border-radius:10px;line-height:1.35;text-align:left">
+          <span style="font-weight:700;font-size:12.5px">${t}</span>
+          <span style="font-size:11px;opacity:0.9">${tPets}只${isCatType ? '猫' : '狗'} · 住${tOccRooms}/${tTotal}间 · 空${tFreeRooms}</span>
+        </button>`;
+    }).join('');
 
     container.innerHTML = `
       ${unprintedRooms.length ? `
@@ -999,18 +1142,24 @@
           <span>🖨️ <b>今日有 ${unprintedRooms.length} 只新入住未导出小纸条</b>：${esc(unprintedRooms.map((p) => `${p.roomNumber} ${p.name}`).join('、'))}</span>
           <button class="btn-sm" style="background:var(--burgundy);color:#fff" id="btnRoomsDoorSlipBanner">一键导出</button>
         </div>` : ''}
-      <div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#FFFBF2;border-color:var(--gold)">
-        <span style="font-size:13px;font-weight:700;color:var(--burgundy)">📥 宠老板预约导入 / 🖨️ 房门小纸条</span>
-        <div style="display:flex;gap:6px">
-          <button class="btn-sm" style="background:#5C3A21;color:#fff" id="btnRoomsDoorSlip">🖨️ 小纸条</button>
-          <button class="btn-sm" style="background:var(--burgundy);color:#fff" id="btnRoomsPetBoss">导入宠老板</button>
+      <div class="card" style="padding:10px 12px;background:#FFFBF2;border-color:var(--gold)">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+          <span style="font-size:13px;font-weight:700;color:var(--burgundy)">🐾 全店在店 ${active.length} 只（狗 ${dogPetsTotal} · 猫 ${catPetsTotal}）</span>
+          ${expiredReserved.length ? `<button class="btn-sm" style="background:#FFE0B2;color:#BF360C" id="btnExpiredRes">⏰ 过期预约(${expiredReserved.length})</button>` : ''}
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <span style="font-size:11.5px;color:var(--muted)">已住 ${cntOcc}/81间 · 空闲 ${cntFree} · 预约 ${cntRes} · 待消毒 ${cntDis}</span>
+          <div style="display:flex;gap:6px">
+            <button class="btn-sm" style="background:#5C3A21;color:#fff" id="btnRoomsDoorSlip">🖨️ 小纸条</button>
+            <button class="btn-sm" style="background:var(--burgundy);color:#fff" id="btnRoomsPetBoss">导入宠老板</button>
+          </div>
         </div>
       </div>
 
       <div class="room-stats">
-        <div class="stat-box"><div class="stat-num" style="color:var(--green)">${cntFree}</div><div class="stat-lbl">空闲</div></div>
-        <div class="stat-box"><div class="stat-num" style="color:var(--burgundy)">${cntOcc}</div><div class="stat-lbl">已入住</div></div>
-        <div class="stat-box"><div class="stat-num" style="color:var(--blue)">${cntRes}</div><div class="stat-lbl">已预约</div></div>
+        <div class="stat-box"><div class="stat-num" style="color:var(--green)">${cntFree}</div><div class="stat-lbl">空闲(间)</div></div>
+        <div class="stat-box"><div class="stat-num" style="color:var(--burgundy)">${cntOcc}</div><div class="stat-lbl">已住(间)</div></div>
+        <div class="stat-box"><div class="stat-num" style="color:var(--blue)">${cntRes}</div><div class="stat-lbl">预约(间)</div></div>
         <div class="stat-box"><div class="stat-num" style="color:var(--purple)">${cntDis}</div><div class="stat-lbl">待消毒</div></div>
       </div>
 
@@ -1021,13 +1170,16 @@
         </div>` : ''}
 
       <div class="chip-scroll">
-        ${[['ALL', '全部 (81)'], ['DOG', '狗区 (61)'], ['CAT', '猫区 (20)']].map(([k, l]) =>
+        ${[['ALL', `全部(81间·${active.length}只)`], ['DOG', `狗区(61间·${dogPetsTotal}只)`], ['CAT', `猫区(20间·${catPetsTotal}只)`]].map(([k, l]) =>
           `<button class="chip ${ui.roomZone === k ? 'active' : ''}" data-zone="${k}">${l}</button>`
         ).join('')}
       </div>
       <div class="chip-scroll">
-        <button class="chip ${ui.roomType === 'ALL' ? 'active' : ''}" data-rtype="ALL">全部房型</button>
-        ${ROOM_TYPES.map((t) => `<button class="chip ${ui.roomType === t ? 'active' : ''}" data-rtype="${t}">${t}</button>`).join('')}
+        <button class="chip ${ui.roomType === 'ALL' ? 'active' : ''}" data-rtype="ALL" style="display:flex;flex-direction:column;align-items:flex-start;padding:6px 10px;border-radius:10px;line-height:1.35">
+          <span style="font-weight:700;font-size:12.5px">全部房型</span>
+          <span style="font-size:11px;opacity:0.9">${active.length}只 · 住${cntOcc}/81间</span>
+        </button>
+        ${typeStatHtml}
       </div>
 
       <div class="room-grid">
@@ -1069,6 +1221,8 @@
     document.getElementById('btnRoomsDoorSlip').addEventListener('click', () => openRoomsDS());
     const rbds = document.getElementById('btnRoomsDoorSlipBanner');
     if (rbds) rbds.addEventListener('click', () => openRoomsDS({ presetFilter: 'UNPRINTED_NEW' }));
+    const bexp = document.getElementById('btnExpiredRes');
+    if (bexp) bexp.addEventListener('click', () => openExpiredReservationsModal(expiredReserved));
     const bc = document.getElementById('btnBatchClean');
     if (bc) bc.addEventListener('click', () => {
       Object.keys(state.roomStates).forEach((k) => { state.roomStates[k] = 'NORMAL'; });
@@ -1288,7 +1442,7 @@
       </div>
 
       <div class="card">
-        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.2）</h3>
+        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.3）</h3>
         <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
           更新版本后如页面异常，点下方按钮可一键清理旧版网页缓存并加载最新版（<b>绝不会清空任何宠物档案和照片数据</b>）。
         </div>
@@ -1790,7 +1944,7 @@
             <button class="btn-outline" style="grid-column:span 2;border-color:#5C3A21;color:#5C3A21" id="btnPetDoorSlip">🖨️ 导出房门小纸条（${pet.doorSlipPrinted ? '已导出，可重打' : '待打印'}）</button>
             ${pet.status === 'CHECKED_IN'
               ? '<button class="btn-danger" style="grid-column:span 2" id="btnCheckout">🚪 办理 / 提前离校</button>'
-              : '<button class="btn-danger" style="grid-column:span 2" id="btnCancelRes">取消预约</button>'}
+              : '<button class="btn-gold" id="btnReschedulePet">📅 推迟改期</button><button class="btn-danger" id="btnCancelRes">🗑️ 删除不来了</button>'}
           </div>` : ''}
       </div>
 
@@ -1838,10 +1992,13 @@
       if (bArr) bArr.addEventListener('click', () => {
         pet.status = 'CHECKED_IN';
         pet.checkInDate = localDateStr();
-        pet.doorSlipPrinted = false;
+        pet.doorSlipPrinted = !!pet.doorSlipPrinted;
         state.roomStates[pet.roomNumber] = 'NORMAL';
-        saveState(); closeModal(); showToast(`${pet.name} 已转为在住，记得导出房门小纸条`); render();
+        saveState(); closeModal(); showToast(pet.doorSlipPrinted ? `${pet.name} 已转为在住（小纸条已提前打印）` : `${pet.name} 已转为在住，记得导出房门小纸条`); render();
       });
+
+      const bResched = body.querySelector('#btnReschedulePet');
+      if (bResched) bResched.addEventListener('click', () => openRescheduleReservationModal(pet));
 
       const bSlip = body.querySelector('#btnPetDoorSlip');
       if (bSlip) bSlip.addEventListener('click', () => {
