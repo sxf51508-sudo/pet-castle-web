@@ -379,7 +379,7 @@ window.PetCastleDoorSlip = (function () {
   }
 
   function openModalUI(ctx) {
-    const { state, localDateStr, esc, openModal, closeModal, showToast, saveState, render, presetPetIds, presetFilter } = ctx;
+    const { state, localDateStr, esc, openModal, closeModal, showToast, saveState, render, openEditPet, presetPetIds, presetFilter } = ctx;
     const today = localDateStr();
     const checkedIn = state.stays.filter((s) => s.status === 'CHECKED_IN')
       .sort((a, b) => String(a.roomNumber || '').localeCompare(String(b.roomNumber || '')));
@@ -389,7 +389,21 @@ window.PetCastleDoorSlip = (function () {
 
     let filter = presetFilter || (unprintedNew.length ? 'UNPRINTED_NEW' : 'CHECKED_IN');
     let fillBlankSpare = false;
+    let showPreview = true;
     const selectedIds = new Set();
+
+    const getMissingBadges = (p) => {
+      const critical = [];
+      const basic = [];
+      if (!p.portionPerMeal && !p.feedingNotes) critical.push('缺喂法/份量');
+      if (!p.checkOutDate) critical.push('离校日未定');
+      if (!p.gender) basic.push('性别');
+      if (!p.neutered) basic.push('绝育');
+      if (!p.color) basic.push('颜色');
+      if (!p.age) basic.push('年龄');
+      if (p.checkInWeightKg == null || p.checkInWeightKg === '') basic.push('体重');
+      return { critical, basic };
+    };
 
     const getListForFilter = (f) => {
       if (f === 'UNPRINTED_NEW') return unprintedNew;
@@ -442,10 +456,46 @@ window.PetCastleDoorSlip = (function () {
           `).join('')}
         </div>
 
-        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:12px;color:var(--text)">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:10px;color:var(--text)">
           <input type="checkbox" id="dsFillBlank" ${fillBlankSpare ? 'checked' : ''} />
           空位印空白手写备用单（默认不勾选 = 其余位置完全纯白不印）
         </label>
+
+        ${selCount > 0 ? `
+          <div style="margin-bottom:10px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <span style="font-size:12.5px;font-weight:700;color:var(--burgundy)">👁️ 导出前内容预览与缺漏核对（${selCount} 张）</span>
+              <button type="button" class="btn-sm" style="background:var(--cream);color:var(--text);border:1px solid var(--border)" id="dsTogglePreview">${showPreview ? '收起预览 ▲' : '展开预览 ▼'}</button>
+            </div>
+            ${showPreview ? `
+              <div style="max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px">
+                ${state.stays.filter((s) => selectedIds.has(s.id))
+                  .sort((a, b) => String(a.roomNumber || '').localeCompare(String(b.roomNumber || '')))
+                  .map((p) => {
+                    const { critical, basic } = getMissingBadges(p);
+                    const neutTxt = p.neutered === 'YES' ? '是☑ 否□' : p.neutered === 'NO' ? '是□ 否☑' : '是□ 否□';
+                    return `
+                      <div style="border:1px solid ${critical.length ? '#E65100' : 'var(--border)'};border-radius:10px;padding:8px 10px;background:#FFFDF9;font-size:12px;line-height:1.55">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
+                          <b style="color:var(--burgundy);font-size:13px">${esc(p.roomNumber)} ${esc(p.roomType || '')} · ${esc(p.name)}</b>
+                          ${openEditPet ? `<button type="button" class="btn-sm" style="background:var(--gold-soft);color:#6B4708;border:1px solid var(--gold)" data-ds-edit="${p.id}">✏️ 去补充</button>` : ''}
+                        </div>
+                        ${(critical.length || basic.length) ? `
+                          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px">
+                            ${critical.map((c) => `<span style="background:#FFE0B2;color:#BF360C;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:700">⚠ ${esc(c)}</span>`).join('')}
+                            ${basic.length ? `<span style="background:#FFF8E1;color:#8D6E00;padding:1px 6px;border-radius:999px;font-size:11px">缺：${esc(basic.join('、'))}</span>` : ''}
+                          </div>` : '<div style="font-size:11px;color:#2E7D32;font-weight:700;margin-bottom:4px">✓ 纸条信息齐全</div>'}
+                        <div style="color:#333">
+                          <b>品种</b>:${esc(p.breed || '—')} ｜ <b>性别</b>:${esc(p.gender || '—')} ｜ <b>颜色</b>:${esc(p.color || '—')} ｜ <b>体重</b>:${p.checkInWeightKg != null && p.checkInWeightKg !== '' ? esc(p.checkInWeightKg) + 'kg' : '—'} ｜ <b>年龄</b>:${esc(p.age || '—')} ｜ <b>绝育</b>:${neutTxt}<br/>
+                          <b>日期</b>:${esc(formatDates(p) || '—')}<br/>
+                          <b>1.喂法</b>:${esc(buildFeedingText(p) || '（空）')}<br/>
+                          <b>2.护理</b>:${esc(buildCareText(p) || '（空）')}<br/>
+                          <b>3.注意</b>:${esc(buildNoticeText(p) || '（空）')}
+                        </div>
+                      </div>`;
+                  }).join('')}
+              </div>` : ''}
+          </div>` : ''}
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <button type="button" class="btn-primary" id="dsBtnPdf" ${selCount === 0 ? 'disabled' : ''}>🖨️ 打印 / 存 A4 PDF</button>
@@ -474,6 +524,22 @@ window.PetCastleDoorSlip = (function () {
       body.querySelector('#dsFillBlank').addEventListener('change', (e) => {
         fillBlankSpare = e.target.checked;
       });
+      const tPrev = body.querySelector('#dsTogglePreview');
+      if (tPrev) tPrev.addEventListener('click', () => {
+        showPreview = !showPreview;
+        renderBody(body);
+      });
+      if (openEditPet) {
+        body.querySelectorAll('[data-ds-edit]').forEach((btn) => btn.addEventListener('click', () => {
+          const petObj = state.stays.find((x) => x.id === Number(btn.dataset.dsEdit));
+          if (!petObj) return;
+          const keepIds = Array.from(selectedIds);
+          const keepFilter = filter;
+          openEditPet(petObj, () => {
+            openModalUI({ ...ctx, presetPetIds: keepIds, presetFilter: keepFilter });
+          });
+        }));
+      }
 
       const getSelectedPets = () => state.stays.filter((s) => selectedIds.has(s.id));
       const markPrinted = (pets) => {
