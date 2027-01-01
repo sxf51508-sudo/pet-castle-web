@@ -1276,11 +1276,35 @@
         <h3 class="section-title" style="margin-bottom:8px">🔔 门店每日提醒时间表</h3>
         <div style="font-size:13px;color:var(--text);line-height:1.8">
           • 每天 09:00 / 18:00：今/明离校与预约洗澡预警<br/>
+          • 每天 17:00：新入住未打印房门小纸条提醒<br/>
           • 每晚 21:00：未填今日健康小结宠物核对<br/>
           • 每周五 09:30：全员称重与体重长图导出
         </div>
       </div>
+
+      <div class="card">
+        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.1）</h3>
+        <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
+          更新版本后如页面异常，点下方按钮可一键清理旧版网页缓存并加载最新版（<b>绝不会清空任何宠物档案和照片数据</b>）。
+        </div>
+        <button class="btn-outline" style="width:100%" id="btnForceRefresh">🔄 清理旧缓存并刷新到最新版</button>
+      </div>
     `;
+
+    document.getElementById('btnForceRefresh').addEventListener('click', async () => {
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
+      } catch (_) {}
+      showToast('已清理旧缓存，正在重新加载最新版...');
+      setTimeout(() => { window.location.href = window.location.pathname + '?r=' + Date.now(); }, 350);
+    });
 
     document.getElementById('btnSettingsPetBoss').addEventListener('click', () => {
       window.PetBossImporter.open({ state, ROOM_MAP, ROOM_CATALOG, openModal, closeModal, showToast, saveState, allocId, genUid, render });
