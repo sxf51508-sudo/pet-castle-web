@@ -394,8 +394,8 @@ window.PetCastleDoorSlip = (function () {
     const getMissingBadges = (p) => {
       const critical = [];
       const basic = [];
-      if (!p.portionPerMeal && !p.feedingNotes) critical.push('缺喂法/份量');
-      if (!p.checkOutDate) critical.push('离校日未定');
+      if (!p.portionPerMeal && !p.feedingNotes) critical.push('必填：缺喂法');
+      if (!p.checkOutDate) basic.push('离校日未定');
       if (!p.gender) basic.push('性别');
       if (!p.neutered) basic.push('绝育');
       if (!p.color) basic.push('颜色');
@@ -403,6 +403,7 @@ window.PetCastleDoorSlip = (function () {
       if (p.checkInWeightKg == null || p.checkInWeightKg === '') basic.push('体重');
       return { critical, basic };
     };
+    const isMissingFeeding = (p) => !String(p.portionPerMeal || '').trim() && !String(p.feedingNotes || '').trim();
 
     const getListForFilter = (f) => {
       if (f === 'UNPRINTED_NEW') return unprintedNew;
@@ -541,18 +542,14 @@ window.PetCastleDoorSlip = (function () {
         if (changed) { saveState(); render(); }
       };
 
-      body.querySelector('#dsBtnPdf').addEventListener('click', async () => {
-        const pets = getSelectedPets();
-        if (!pets.length) return;
+      const runPdfExport = async (pets) => {
         const pages = await renderAllPages(pets, false);
         markPrinted(pets);
         openPrintPdf(pages, `宠物城堡_入房单小纸条_${today}`);
         showToast(`已生成 ${pages.length} 页 A4 横向入房单，并标记为已导出`);
-      });
+      };
 
-      body.querySelector('#dsBtnPng').addEventListener('click', async () => {
-        const pets = getSelectedPets();
-        if (!pets.length) return;
+      const runPngExport = async (pets) => {
         const out = body.querySelector('#dsPreviewOut');
         out.innerHTML = '<div style="font-size:13px;color:var(--burgundy);font-weight:700">正在渲染高清 A4 拼版图片...</div>';
         const pages = await renderAllPages(pets, false);
@@ -594,6 +591,51 @@ window.PetCastleDoorSlip = (function () {
           });
           showToast('已触发下载，苹果手机也可直接长按图片保存');
         });
+      };
+
+      const guardFeedingThen = (pets, proceedFn) => {
+        const missing = pets.filter(isMissingFeeding);
+        if (!missing.length) {
+          proceedFn(pets);
+          return;
+        }
+        const names = missing.map((p) => `${p.roomNumber} ${p.name}`).join('、');
+        const keepIds = Array.from(selectedIds);
+        const keepFilter = filter;
+        openModal('⚠️ 喂法尚未填写', `
+          <div style="font-size:13.5px;line-height:1.6;margin-bottom:12px">
+            以下毛孩子尚未填写<b>「1.喂法（份量或喂食备注）」</b>：<br/>
+            <b style="color:var(--burgundy)">${esc(names)}</b><br/>
+            <span style="font-size:12px;color:var(--muted)">喂法为小纸条必填项，建议先补全再打印（护理与注意为选填）。</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            ${openEditPet ? '<button type="button" class="btn-primary" id="dsGoFillFeed">✏️ 立即去补充喂法</button>' : ''}
+            <button type="button" class="btn-outline" id="dsProceedAnyway">仍直接导出</button>
+          </div>
+        `, (mBody) => {
+          const goBtn = mBody.querySelector('#dsGoFillFeed');
+          if (goBtn) goBtn.addEventListener('click', () => {
+            openEditPet(missing[0], () => {
+              openModalUI({ ...ctx, presetPetIds: keepIds, presetFilter: keepFilter });
+            });
+          });
+          mBody.querySelector('#dsProceedAnyway').addEventListener('click', () => {
+            openModalUI({ ...ctx, presetPetIds: keepIds, presetFilter: keepFilter });
+            setTimeout(() => proceedFn(pets), 80);
+          });
+        });
+      };
+
+      body.querySelector('#dsBtnPdf').addEventListener('click', () => {
+        const pets = getSelectedPets();
+        if (!pets.length) return;
+        guardFeedingThen(pets, runPdfExport);
+      });
+
+      body.querySelector('#dsBtnPng').addEventListener('click', () => {
+        const pets = getSelectedPets();
+        if (!pets.length) return;
+        guardFeedingThen(pets, runPngExport);
       });
     };
 
