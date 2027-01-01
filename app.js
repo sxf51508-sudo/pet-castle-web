@@ -460,6 +460,7 @@
       if (ui.filter === 'DOG' && p.species !== 'DOG') return false;
       if (ui.filter === 'CAT' && p.species !== 'CAT') return false;
       if (ui.filter === 'UNFED' && !isUnfedToday(p)) return false;
+      if (ui.filter === 'NO_SUMMARY' && !!findSummary(p.id, today)) return false;
       if (ui.filter === 'LOW_FOOD' && !computeStockStatus(p).anyWarn) return false;
       if (q && !(p.roomNumber.toLowerCase().includes(q) || p.name.toLowerCase().includes(q) || (p.breed || '').toLowerCase().includes(q))) return false;
       return true;
@@ -489,6 +490,7 @@
           ['DOG', `狗 (${active.filter((x) => x.species === 'DOG').length})`],
           ['CAT', `猫 (${active.filter((x) => x.species === 'CAT').length})`],
           ['UNFED', `待喂 (${active.filter((x) => isUnfedToday(x)).length})`],
+          ['NO_SUMMARY', `未写小结 (${active.length - filledCount})`],
           ['LOW_FOOD', `余粮/库存预警 (${active.filter((x) => computeStockStatus(x).anyWarn).length})`]
         ].map(([k, lbl]) => `<button class="chip ${ui.filter === k ? 'active' : ''}" data-filter="${k}">${lbl}</button>`).join('')}
       </div>
@@ -1408,7 +1410,15 @@
 
   // ===== 11. TAB 5: 设置 & 同事互传 =====
   function renderSettingsTab(container) {
+    const lastBackupTs = Number(localStorage.getItem('pet_castle_last_backup_at') || '0');
+    const daysSinceBackup = lastBackupTs ? Math.floor((Date.now() - lastBackupTs) / 86400000) : 999;
+    const needBackupRemind = daysSinceBackup >= 7;
+
     container.innerHTML = `
+      ${needBackupRemind ? `
+        <div class="alert-pill warn" style="margin-bottom:10px">
+          <span>💾 <b>${lastBackupTs ? `距离上次全量备份已过 ${daysSinceBackup} 天` : '您尚未导出过全量备份'}</b>，建议导出一份发微信文件传输助手留底，防误清缓存丢数据。</span>
+        </div>` : ''}
       <div class="card">
         <h3 class="section-title" style="margin-bottom:8px">📲 苹果手机桌面安装指南</h3>
         <div style="font-size:13px;color:var(--muted);line-height:1.6">
@@ -1457,7 +1467,7 @@
       </div>
 
       <div class="card">
-        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.5）</h3>
+        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.7）</h3>
         <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
           更新版本后如页面异常，点下方按钮可一键清理旧版网页缓存并加载最新版（<b>绝不会清空任何宠物档案和照片数据</b>）。
         </div>
@@ -1649,8 +1659,11 @@
       </div>
 
       <div class="card" style="padding:10px 12px;background:#FFFBF2">
-        <div class="form-label" style="margin-bottom:8px">🎒 入校物品图（最多 10 张，离校打包对照防丢）</div>
-        <input type="file" id="fItemPhotos" accept="image/*" multiple style="font-size:12.5px" />
+        <div class="form-label" style="margin-bottom:8px">🎒 入校物品图（最多 10 张，直接拍照不占手机相册）</div>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <label class="btn-sm" style="background:var(--burgundy);color:#fff;cursor:pointer;flex:1;text-align:center;padding:8px 0">📷 直接拍照<input type="file" id="fItemCam" accept="image/*" capture="environment" class="hidden" /></label>
+          <label class="btn-sm" style="background:var(--gold-soft);color:#6B4708;border:1px solid var(--gold);cursor:pointer;flex:1;text-align:center;padding:8px 0">🖼️ 相册多选<input type="file" id="fItemPhotos" accept="image/*" multiple class="hidden" /></label>
+        </div>
         <div class="photo-grid" id="itemPhotoGrid"></div>
         <input class="form-input" style="margin-top:8px" id="fItemNote" value="${isEdit ? esc(src.itemNote || '') : ''}" placeholder="物品短备注（如：红牵引绳1、慢食碗1、益生菌半盒）" />
       </div>
@@ -1839,9 +1852,8 @@
       };
       renderFormItemPhotos();
 
-      body.querySelector('#fItemPhotos').addEventListener('change', async (e) => {
-        const files = Array.from(e.target.files || []);
-        e.target.value = '';
+      const handleFormPhotoFiles = async (fileList) => {
+        const files = Array.from(fileList || []);
         for (const f of files) {
           if (itemPhotoIds.length >= 10) { showToast('最多支持 10 张入校物品图'); break; }
           const dataUrl = await window.PetCastleMediaDB.compressItemPhoto(f);
@@ -1852,6 +1864,14 @@
           }
         }
         renderFormItemPhotos();
+      };
+      body.querySelector('#fItemCam').addEventListener('change', async (e) => {
+        await handleFormPhotoFiles(e.target.files);
+        e.target.value = '';
+      });
+      body.querySelector('#fItemPhotos').addEventListener('change', async (e) => {
+        await handleFormPhotoFiles(e.target.files);
+        e.target.value = '';
       });
 
       body.querySelector('#btnSavePet').addEventListener('click', () => {
@@ -1912,8 +1932,18 @@
         };
 
         if (isEdit) {
+          const slipChanged = (editPet.roomNumber !== payload.roomNumber) ||
+            ((editPet.checkOutDate || '') !== (payload.checkOutDate || '')) ||
+            (editPet.mealsPerDay !== payload.mealsPerDay) ||
+            ((editPet.portionPerMeal || '') !== (payload.portionPerMeal || '')) ||
+            ((editPet.feedingNotes || '') !== (payload.feedingNotes || ''));
           Object.assign(editPet, payload);
-          showToast(`已更新 ${name} 的档案`);
+          if (slipChanged && editPet.doorSlipPrinted) {
+            editPet.doorSlipPrinted = false;
+            showToast(`已更新 ${name}（房号/日期/喂法已变更，记得重打小纸条）`);
+          } else {
+            showToast(`已更新 ${name} 的档案`);
+          }
         } else {
           state.stays.push({
             id: allocId(),
@@ -1966,7 +1996,11 @@
       <div class="card">
         <div class="section-bar" style="margin-bottom:6px">
           <h3 class="section-title">🎒 入校物品图（${(pet.itemPhotoIds || []).length}/10 张）</h3>
-          ${pet.status !== 'CHECKED_OUT' && (pet.itemPhotoIds || []).length < 10 ? '<label class="btn-sm" style="background:var(--gold-soft);color:#6B4708;cursor:pointer">+ 添加<input type="file" id="detailAddItemPhoto" accept="image/*" multiple class="hidden" /></label>' : ''}
+          ${pet.status !== 'CHECKED_OUT' && (pet.itemPhotoIds || []).length < 10 ? `
+            <div style="display:flex;gap:5px">
+              <label class="btn-sm" style="background:var(--burgundy);color:#fff;cursor:pointer">📷 拍照<input type="file" id="detailCamItemPhoto" accept="image/*" capture="environment" class="hidden" /></label>
+              <label class="btn-sm" style="background:var(--gold-soft);color:#6B4708;cursor:pointer">🖼️ 相册<input type="file" id="detailAddItemPhoto" accept="image/*" multiple class="hidden" /></label>
+            </div>` : ''}
         </div>
         ${pet.itemNote ? `<div style="font-size:12.5px;color:var(--text);margin-bottom:6px">备注：${esc(pet.itemNote)}</div>` : ''}
         <div class="photo-grid" id="detailItemPhotoGrid"></div>
@@ -2053,10 +2087,8 @@
       };
       loadDetailPhotos();
 
-      const addInp = body.querySelector('#detailAddItemPhoto');
-      if (addInp) addInp.addEventListener('change', async (e) => {
-        const files = Array.from(e.target.files || []);
-        e.target.value = '';
+      const handleDetailPhotoAdd = async (fileList) => {
+        const files = Array.from(fileList || []);
         pet.itemPhotoIds = pet.itemPhotoIds || [];
         for (const f of files) {
           if (pet.itemPhotoIds.length >= 10) { showToast('最多支持 10 张入校物品图'); break; }
@@ -2069,6 +2101,16 @@
         }
         saveState();
         openPetDetailModal(pet.id);
+      };
+      const camInp = body.querySelector('#detailCamItemPhoto');
+      if (camInp) camInp.addEventListener('change', async (e) => {
+        await handleDetailPhotoAdd(e.target.files);
+        e.target.value = '';
+      });
+      const addInp = body.querySelector('#detailAddItemPhoto');
+      if (addInp) addInp.addEventListener('change', async (e) => {
+        await handleDetailPhotoAdd(e.target.files);
+        e.target.value = '';
       });
 
       const bCan = body.querySelector('#btnCancelRes');
@@ -2158,12 +2200,13 @@
         const def = ROOM_MAP[newRoom];
         pet.roomNumber = newRoom;
         pet.roomType = def.roomType;
+        pet.doorSlipPrinted = false;
         state.roomStates[newRoom] = 'NORMAL';
         const rem = state.stays.filter((x) => x.status === 'CHECKED_IN' && x.roomNumber === oldRoom).length;
         if (rem === 0) state.roomStates[oldRoom] = 'TO_DISINFECT';
         saveState();
         closeModal();
-        showToast(`已将 ${pet.name} 换至 ${newRoom}`);
+        showToast(`已将 ${pet.name} 换至 ${newRoom}（记得重打房门小纸条）`);
         render();
       });
     });
@@ -2450,38 +2493,51 @@
 
   // ===== 15. Colleague Transfer (Android-compatible) & Full Backup =====
   function openColleagueShareModal() {
+    const today = localDateStr();
     const active = getCheckedIn();
-    if (!active.length) { showToast('当前暂无在店宠物可分享'); return; }
-    const picked = new Set(active.map((p) => p.id));
+    const todayLeft = state.stays.filter((s) => s.status === 'CHECKED_OUT' && s.checkOutDate === today);
+    const sharePool = [...active, ...todayLeft];
+    if (!sharePool.length) { showToast('当前暂无在店或今日离校宠物可分享'); return; }
+    const picked = new Set(sharePool.map((p) => p.id));
 
-    openModal('分享档案给同事（增量互传）', `
-      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">勾选要发给同事的宠物，生成 .json 文件通过微信发出；同事打开后增量合并，不覆盖其他在店记录。</div>
-      ${active.map((p) => `
-        <label style="display:flex;align-items:center;gap:8px;padding:8px 10px;background:#FFF;border:1px solid var(--border);border-radius:10px;margin-bottom:6px">
-          <input type="checkbox" checked data-pick-share="${p.id}" />
-          <span><b>${esc(p.roomNumber)} ${esc(p.name)}</b>（${esc(p.breed || '')}）</span>
+    openModal('分享档案给同事（交接班同步）', `
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">默认勾选在店 + 今日已离校宠物（含头像与入校物品图），同事导入后自动合并去重并同步消房，绝不覆盖其他在店记录。</div>
+      ${sharePool.map((p) => `
+        <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:#FFF;border:1px solid var(--border);border-radius:10px;margin-bottom:6px">
+          <div style="display:flex;align-items:center;gap:8px">
+            <input type="checkbox" checked data-pick-share="${p.id}" />
+            <span><b>${esc(p.roomNumber)} ${esc(p.name)}</b>（${esc(p.breed || '')}）</span>
+          </div>
+          ${p.status === 'CHECKED_OUT' ? '<span style="font-size:11px;background:#ECEFF1;color:#546E7A;padding:1px 6px;border-radius:999px">今日已离校</span>' : ''}
         </label>`).join('')}
-      <button class="btn-primary" style="width:100%;margin-top:10px" id="btnDoColleagueShare">生成档案文件并分享</button>
+      <button class="btn-primary" style="width:100%;margin-top:10px" id="btnDoColleagueShare">生成交接班档案并分享</button>
     `, (body) => {
       body.querySelectorAll('[data-pick-share]').forEach((cb) => cb.addEventListener('change', () => {
         const id = Number(cb.dataset.pickShare);
         if (cb.checked) picked.add(id); else picked.delete(id);
       }));
       body.querySelector('#btnDoColleagueShare').addEventListener('click', async () => {
-        const list = active.filter((p) => picked.has(p.id));
+        const list = sharePool.filter((p) => picked.has(p.id));
         if (!list.length) { showToast('请至少勾选 1 只宠物'); return; }
+        const petsPayload = [];
+        for (const p of list) {
+          const { avatarDataUrl, ...stayRest } = p;
+          const b64 = avatarDataUrl && avatarDataUrl.includes(',') ? avatarDataUrl.split(',')[1] : null;
+          let itemPhotosBase64 = [];
+          if ((p.itemPhotoIds || []).length && window.PetCastleMediaDB) {
+            const phs = await window.PetCastleMediaDB.getPhotos(p.itemPhotoIds);
+            itemPhotosBase64 = phs.map((x) => (x.dataUrl && x.dataUrl.includes(',') ? x.dataUrl.split(',')[1] : '')).filter(Boolean);
+          }
+          petsPayload.push({ stay: { ...stayRest, id: 0 }, avatarBase64: b64, itemPhotosBase64 });
+        }
         const packet = {
           type: 'PET_CASTLE_COLLEAGUE_SHARE',
-          version: 1,
-          pets: list.map((p) => {
-            const { avatarDataUrl, ...stayRest } = p;
-            const b64 = avatarDataUrl && avatarDataUrl.includes(',') ? avatarDataUrl.split(',')[1] : null;
-            return { stay: { ...stayRest, id: 0 }, avatarBase64: b64 };
-          })
+          version: 2,
+          pets: petsPayload
         };
         const fileName = list.length === 1
           ? `${list[0].roomNumber}_${list[0].name}_档案.json`
-          : `宠物城堡_同事互传_${list.length}只_${localDateStr()}.json`;
+          : `宠物城堡_同事互传_${list.length}只_${today}.json`;
         await shareOrDownloadJson(JSON.stringify(packet, null, 2), fileName);
         closeModal();
       });
@@ -2527,6 +2583,7 @@
       incidentLogs: state.incidentLogs,
       stickyNotes: state.stickyNotes
     };
+    localStorage.setItem('pet_castle_last_backup_at', String(Date.now()));
     shareOrDownloadJson(JSON.stringify(packet, null, 2), `宠物城堡_全量备份_${localDateStr()}.json`);
   }
 
@@ -2563,7 +2620,12 @@
     target.neutered = target.neutered || incoming.neutered || '';
     target.roomNumber = incoming.roomNumber || target.roomNumber;
     target.roomType = incoming.roomType || target.roomType;
-    if (incoming.status === 'CHECKED_IN') target.status = 'CHECKED_IN';
+    if (incoming.status === 'CHECKED_OUT' && target.status !== 'CHECKED_OUT') {
+      target.status = 'CHECKED_OUT';
+      target.checkOutDate = incoming.checkOutDate || localDateStr();
+    } else if (incoming.status === 'CHECKED_IN' && target.status === 'RESERVED') {
+      target.status = 'CHECKED_IN';
+    }
     target.checkInDate = target.checkInDate || incoming.checkInDate;
     target.checkOutDate = incoming.checkOutDate || target.checkOutDate || null;
     if (target.checkInWeightKg == null && incoming.checkInWeightKg != null) target.checkInWeightKg = incoming.checkInWeightKg;
@@ -2613,32 +2675,52 @@
     e.target.value = '';
     if (!f) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const packet = JSON.parse(reader.result);
         if (packet.type !== 'PET_CASTLE_COLLEAGUE_SHARE' || !Array.isArray(packet.pets)) {
           showToast('文件格式不对，请选择同事导出的档案 .json'); return;
         }
-        const names = packet.pets.map((x) => `${x.stay.roomNumber} ${x.stay.name}`).join('、');
-        if (!window.confirm(`确认增量导入同事发来的 ${packet.pets.length} 只宠物档案吗？\n（${names}）\n同名字+同品种会自动合并，绝不重复新增，也绝不覆盖其他在店记录。`)) return;
+        const names = packet.pets.map((x) => `${x.stay.roomNumber} ${x.stay.name}${x.stay.status === 'CHECKED_OUT' ? '(已离校)' : ''}`).join('、');
+        if (!window.confirm(`确认导入同事发来的 ${packet.pets.length} 只宠物档案吗？\n（${names}）\n同名字+同品种自动合并，已离校宠物将同步消房，绝不覆盖其他在店记录。`)) return;
         let count = 0;
         let merged = 0;
-        packet.pets.forEach((item) => {
+        let syncedOut = 0;
+        for (const item of packet.pets) {
           const s = item.stay;
           const avatarDataUrl = item.avatarBase64 ? `data:image/jpeg;base64,${item.avatarBase64}` : null;
+          // Restore item photos from Base64 into local IndexedDB
+          const importedPhotoIds = [];
+          if (Array.isArray(item.itemPhotosBase64) && item.itemPhotosBase64.length && window.PetCastleMediaDB) {
+            for (const b64 of item.itemPhotosBase64.slice(0, 10)) {
+              if (!b64) continue;
+              const pid = 'item_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+              const dataUrl = b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`;
+              await window.PetCastleMediaDB.putPhoto(pid, dataUrl);
+              importedPhotoIds.push(pid);
+            }
+          }
+          const incomingWithPhotos = { ...s, itemPhotoIds: importedPhotoIds };
           const existing = state.stays.find((x) => x.status !== 'CHECKED_OUT' && isSamePetStay(x, s))
             || state.stays.find((x) => x.petUid && s.petUid && x.petUid === s.petUid);
           if (existing) {
-            mergeStayNonEmpty(existing, s, avatarDataUrl);
+            const wasActive = existing.status === 'CHECKED_IN';
+            const oldRoom = existing.roomNumber;
+            mergeStayNonEmpty(existing, incomingWithPhotos, avatarDataUrl);
+            if (wasActive && existing.status === 'CHECKED_OUT') {
+              syncedOut++;
+              const stillIn = state.stays.filter((x) => x.status === 'CHECKED_IN' && x.roomNumber === oldRoom).length;
+              if (stillIn === 0 && oldRoom) state.roomStates[oldRoom] = 'TO_DISINFECT';
+            }
             merged++;
           } else {
-            state.stays.push({ ...s, id: allocId(), avatarDataUrl });
+            state.stays.push({ ...incomingWithPhotos, id: allocId(), avatarDataUrl });
           }
           count++;
-        });
+        }
         autoDeduplicateActiveStays();
         saveState();
-        showToast(`导入完成：共 ${count} 只（自动合并去重 ${merged} 只）`);
+        showToast(`导入完成：共 ${count} 只（合并 ${merged} 只${syncedOut ? ` · 同步离校 ${syncedOut} 只` : ''}）`);
         render();
       } catch (_) {
         showToast('解析同事档案失败');
