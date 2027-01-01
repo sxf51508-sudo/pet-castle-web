@@ -527,7 +527,9 @@
     const sInput = document.getElementById('todaySearch');
     sInput.addEventListener('input', (e) => { ui.search = e.target.value; render(); });
     const openDoorSlip = (opts = {}) => window.PetCastleDoorSlip.openModalUI({
-      state, localDateStr, esc, openModal, closeModal, showToast, saveState, render, ...opts
+      state, localDateStr, esc, openModal, closeModal, showToast, saveState, render,
+      openEditPet: (petObj, onDone) => openCheckInModal({ editPet: petObj, onAfterSave: onDone }),
+      ...opts
     });
     const bds = document.getElementById('btnBannerDoorSlip');
     if (bds) bds.addEventListener('click', () => openDoorSlip({ presetFilter: 'UNPRINTED_NEW' }));
@@ -959,6 +961,7 @@
         saveState();
         closeModal();
         render();
+        if (typeof opts.onAfterSave === 'function') opts.onAfterSave();
       });
     });
   }
@@ -1059,7 +1062,9 @@
       window.PetBossImporter.open({ state, ROOM_MAP, ROOM_CATALOG, openModal, closeModal, showToast, saveState, allocId, genUid, render });
     });
     const openRoomsDS = (opts = {}) => window.PetCastleDoorSlip.openModalUI({
-      state, localDateStr, esc, openModal, closeModal, showToast, saveState, render, ...opts
+      state, localDateStr, esc, openModal, closeModal, showToast, saveState, render,
+      openEditPet: (petObj, onDone) => openCheckInModal({ editPet: petObj, onAfterSave: onDone }),
+      ...opts
     });
     document.getElementById('btnRoomsDoorSlip').addEventListener('click', () => openRoomsDS());
     const rbds = document.getElementById('btnRoomsDoorSlipBanner');
@@ -1283,7 +1288,7 @@
       </div>
 
       <div class="card">
-        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.1）</h3>
+        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.2）</h3>
         <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
           更新版本后如页面异常，点下方按钮可一键清理旧版网页缓存并加载最新版（<b>绝不会清空任何宠物档案和照片数据</b>）。
         </div>
@@ -1758,6 +1763,7 @@
         saveState();
         closeModal();
         render();
+        if (typeof opts.onAfterSave === 'function') opts.onAfterSave();
       });
     });
   }
@@ -1841,6 +1847,7 @@
       if (bSlip) bSlip.addEventListener('click', () => {
         window.PetCastleDoorSlip.openModalUI({
           state, localDateStr, esc, openModal, closeModal, showToast, saveState, render,
+          openEditPet: (petObj, onDone) => openCheckInModal({ editPet: petObj, onAfterSave: onDone }),
           presetPetIds: [pet.id], presetFilter: pet.status === 'RESERVED' ? 'RESERVED' : 'CHECKED_IN'
         });
       });
@@ -2351,6 +2358,84 @@
     shareOrDownloadJson(JSON.stringify(packet, null, 2), `宠物城堡_全量备份_${localDateStr()}.json`);
   }
 
+  function normStr(v) { return String(v || '').trim().toLowerCase(); }
+  function isSamePetStay(a, b) {
+    if (!a || !b) return false;
+    if (a.petUid && b.petUid && a.petUid === b.petUid) return true;
+    const na = normStr(a.name), nb = normStr(b.name);
+    if (!na || na !== nb) return false;
+    const ba = normStr(a.breed), bb = normStr(b.breed);
+    // Same name + same breed (or substring match like 金毛 / 金毛巡回犬) -> definitely same pet
+    if (ba && bb && (ba === bb || ba.includes(bb) || bb.includes(ba))) return true;
+    // Fallback when breed is missing on either side: same roomNumber + same name
+    const ra = normStr(a.roomNumber), rb = normStr(b.roomNumber);
+    if ((!ba || !bb) && ra && ra === rb) return true;
+    return false;
+  }
+  function mergeCsvTags(a, b) {
+    return Array.from(new Set([...splitTags(a), ...splitTags(b)])).join(',');
+  }
+  function mergeTextNotes(a, b) {
+    const sa = String(a || '').trim(), sb = String(b || '').trim();
+    if (!sa) return sb;
+    if (!sb) return sa;
+    if (sa.includes(sb)) return sa;
+    if (sb.includes(sa)) return sb;
+    return `${sa}；${sb}`;
+  }
+  function mergeStayNonEmpty(target, incoming, avatarDataUrl) {
+    target.breed = target.breed || incoming.breed || '';
+    target.gender = target.gender || incoming.gender || '';
+    target.color = target.color || incoming.color || '';
+    target.age = target.age || incoming.age || '';
+    target.neutered = target.neutered || incoming.neutered || '';
+    target.roomNumber = incoming.roomNumber || target.roomNumber;
+    target.roomType = incoming.roomType || target.roomType;
+    if (incoming.status === 'CHECKED_IN') target.status = 'CHECKED_IN';
+    target.checkInDate = target.checkInDate || incoming.checkInDate;
+    target.checkOutDate = incoming.checkOutDate || target.checkOutDate || null;
+    if (target.checkInWeightKg == null && incoming.checkInWeightKg != null) target.checkInWeightKg = incoming.checkInWeightKg;
+    target.portionPerMeal = target.portionPerMeal || incoming.portionPerMeal || '';
+    target.processingTags = mergeCsvTags(target.processingTags, incoming.processingTags);
+    target.feedingNotes = mergeTextNotes(target.feedingNotes, incoming.feedingNotes);
+    target.medicationNote = mergeTextNotes(target.medicationNote, incoming.medicationNote);
+    target.safetyTags = mergeCsvTags(target.safetyTags, incoming.safetyTags);
+    target.specialInstruction = mergeTextNotes(target.specialInstruction, incoming.specialInstruction);
+    target.careItems = mergeCsvTags(target.careItems, incoming.careItems);
+    target.careNote = mergeTextNotes(target.careNote, incoming.careNote);
+    target.itemNote = mergeTextNotes(target.itemNote, incoming.itemNote);
+    target.itemPhotoIds = Array.from(new Set([...(target.itemPhotoIds || []), ...(incoming.itemPhotoIds || [])])).slice(0, 10);
+    target.preCheckoutBath = !!(target.preCheckoutBath || incoming.preCheckoutBath);
+    target.preferEnglishSummary = !!(target.preferEnglishSummary || incoming.preferEnglishSummary);
+    target.doorSlipPrinted = !!(target.doorSlipPrinted || incoming.doorSlipPrinted);
+    if (avatarDataUrl && !target.avatarDataUrl) target.avatarDataUrl = avatarDataUrl;
+    if (incoming.petUid) target.petUid = incoming.petUid;
+  }
+  function autoDeduplicateActiveStays() {
+    const active = state.stays.filter((s) => s.status !== 'CHECKED_OUT');
+    const kept = [];
+    const removedIds = new Set();
+    const idRemap = {};
+    for (const s of active) {
+      const hit = kept.find((k) => isSamePetStay(k, s));
+      if (hit) {
+        mergeStayNonEmpty(hit, s, s.avatarDataUrl);
+        removedIds.add(s.id);
+        idRemap[s.id] = hit.id;
+      } else {
+        kept.push(s);
+      }
+    }
+    if (!removedIds.size) return;
+    state.stays = state.stays.filter((s) => !removedIds.has(s.id));
+    ['dailyLogs', 'dailySummaries', 'weightRecords', 'incidentLogs'].forEach((k) => {
+      (state[k] || []).forEach((rec) => {
+        if (idRemap[rec.stayId]) rec.stayId = idRemap[rec.stayId];
+      });
+    });
+    saveState();
+  }
+
   document.getElementById('importColleagueInput').addEventListener('change', (e) => {
     const f = e.target.files?.[0];
     e.target.value = '';
@@ -2363,21 +2448,25 @@
           showToast('文件格式不对，请选择同事导出的档案 .json'); return;
         }
         const names = packet.pets.map((x) => `${x.stay.roomNumber} ${x.stay.name}`).join('、');
-        if (!window.confirm(`确认增量导入同事发来的 ${packet.pets.length} 只宠物档案吗？\n（${names}）\n绝不会覆盖你本机的其他在店记录。`)) return;
+        if (!window.confirm(`确认增量导入同事发来的 ${packet.pets.length} 只宠物档案吗？\n（${names}）\n同名字+同品种会自动合并，绝不重复新增，也绝不覆盖其他在店记录。`)) return;
         let count = 0;
+        let merged = 0;
         packet.pets.forEach((item) => {
           const s = item.stay;
           const avatarDataUrl = item.avatarBase64 ? `data:image/jpeg;base64,${item.avatarBase64}` : null;
-          const existing = state.stays.find((x) => x.petUid === s.petUid);
+          const existing = state.stays.find((x) => x.status !== 'CHECKED_OUT' && isSamePetStay(x, s))
+            || state.stays.find((x) => x.petUid && s.petUid && x.petUid === s.petUid);
           if (existing) {
-            Object.assign(existing, s, { id: existing.id, avatarDataUrl: avatarDataUrl || existing.avatarDataUrl });
+            mergeStayNonEmpty(existing, s, avatarDataUrl);
+            merged++;
           } else {
             state.stays.push({ ...s, id: allocId(), avatarDataUrl });
           }
           count++;
         });
+        autoDeduplicateActiveStays();
         saveState();
-        showToast(`成功增量合并导入 ${count} 只宠物档案`);
+        showToast(`导入完成：共 ${count} 只（自动合并去重 ${merged} 只）`);
         render();
       } catch (_) {
         showToast('解析同事档案失败');
@@ -2441,5 +2530,6 @@
     window.scrollTo({ top: 0, behavior: 'instant' });
   }));
 
+  autoDeduplicateActiveStays();
   render();
 })();
