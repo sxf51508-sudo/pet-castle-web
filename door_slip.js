@@ -388,7 +388,6 @@ window.PetCastleDoorSlip = (function () {
     const unprintedNew = checkedIn.filter((p) => p.checkInDate === today && !p.doorSlipPrinted);
 
     let filter = presetFilter || (unprintedNew.length ? 'UNPRINTED_NEW' : 'CHECKED_IN');
-    let fillBlankSpare = false;
     let showPreview = true;
     const selectedIds = new Set();
 
@@ -456,11 +455,6 @@ window.PetCastleDoorSlip = (function () {
           `).join('')}
         </div>
 
-        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:10px;color:var(--text)">
-          <input type="checkbox" id="dsFillBlank" ${fillBlankSpare ? 'checked' : ''} />
-          空位印空白手写备用单（默认不勾选 = 其余位置完全纯白不印）
-        </label>
-
         ${selCount > 0 ? `
           <div style="margin-bottom:10px">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
@@ -521,9 +515,6 @@ window.PetCastleDoorSlip = (function () {
         if (cb.checked) selectedIds.add(id); else selectedIds.delete(id);
         renderBody(body);
       }));
-      body.querySelector('#dsFillBlank').addEventListener('change', (e) => {
-        fillBlankSpare = e.target.checked;
-      });
       const tPrev = body.querySelector('#dsTogglePreview');
       if (tPrev) tPrev.addEventListener('click', () => {
         showPreview = !showPreview;
@@ -553,7 +544,7 @@ window.PetCastleDoorSlip = (function () {
       body.querySelector('#dsBtnPdf').addEventListener('click', async () => {
         const pets = getSelectedPets();
         if (!pets.length) return;
-        const pages = await renderAllPages(pets, fillBlankSpare);
+        const pages = await renderAllPages(pets, false);
         markPrinted(pets);
         openPrintPdf(pages, `宠物城堡_入房单小纸条_${today}`);
         showToast(`已生成 ${pages.length} 页 A4 横向入房单，并标记为已导出`);
@@ -564,7 +555,7 @@ window.PetCastleDoorSlip = (function () {
         if (!pets.length) return;
         const out = body.querySelector('#dsPreviewOut');
         out.innerHTML = '<div style="font-size:13px;color:var(--burgundy);font-weight:700">正在渲染高清 A4 拼版图片...</div>';
-        const pages = await renderAllPages(pets, fillBlankSpare);
+        const pages = await renderAllPages(pets, false);
         markPrinted(pets);
 
         const items = [];
