@@ -397,7 +397,7 @@
         const overdue1 = isOverdueReservation1Day(p, today);
         alerts.push(`
           <div class="alert-pill ${overdue1 ? 'warn' : 'info'}" style="flex-wrap:wrap;gap:6px">
-            <span>${overdue1 ? '⚠️ <b>逾期 1 天未到</b>' : '📅 <b>今日预约到店</b>'}：${esc(p.roomNumber)} ${esc(p.name)}（${esc(p.breed || (p.species === 'CAT' ? '猫' : '狗'))}）</span>
+            <span style="cursor:pointer;text-decoration:underline" data-open-res-detail="${p.id}">${overdue1 ? '⚠️ <b>逾期 1 天未到</b>' : '📅 <b>今日预约到店</b>'}：${esc(p.roomNumber)} ${esc(p.name)}（${esc(p.breed || (p.species === 'CAT' ? '猫' : '狗'))}）→</span>
             <div style="display:flex;gap:5px;flex-wrap:wrap">
               <button class="btn-sm" style="background:var(--blue);color:#fff" data-confirm-arrive="${p.id}">确认到店</button>
               <button class="btn-sm" style="background:var(--gold);color:#3A160B" data-reschedule-res="${p.id}">📅 推迟改期</button>
@@ -525,6 +525,9 @@
         showToast(p.doorSlipPrinted ? `${p.name} 已确认到店入住 ${p.roomNumber}（小纸条已提前打印）` : `${p.name} 已确认到店入住 ${p.roomNumber}，记得导出房门小纸条`);
         render();
       }
+    }));
+    container.querySelectorAll('[data-open-res-detail]').forEach((el) => el.addEventListener('click', () => {
+      openPetDetailModal(Number(el.dataset.openResDetail));
     }));
     container.querySelectorAll('[data-reschedule-res]').forEach((el) => el.addEventListener('click', () => {
       const p = state.stays.find((x) => x.id === Number(el.dataset.rescheduleRes));
@@ -1454,7 +1457,7 @@
       </div>
 
       <div class="card">
-        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.4）</h3>
+        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.5）</h3>
         <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
           更新版本后如页面异常，点下方按钮可一键清理旧版网页缓存并加载最新版（<b>绝不会清空任何宠物档案和照片数据</b>）。
         </div>
