@@ -3,8 +3,8 @@
 // - Network-First (4s timeout) for HTML/JS/CSS -> guarantees all updated files stay in sync on iPhone Safari,
 //   never mixing old index.html with new app.js; instant offline fallback when signal is poor or offline.
 // - Per-asset resilient caching (never fails whole install if 1 asset hiccups on mobile 4G).
-const CACHE_NAME = 'pet-castle-v15';
-const VER = '1.6.5';
+const CACHE_NAME = 'pet-castle-v16';
+const VER = '1.7';
 const ASSETS = [
   './',
   './index.html',
