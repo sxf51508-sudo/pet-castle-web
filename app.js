@@ -998,6 +998,17 @@
     d.setDate(d.getDate() + deltaDays);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
+  function isExpiredReservation7Plus(stay, today) {
+    if (stay.status !== 'RESERVED') return false;
+    if (stay.checkOutDate && daysDiffIso(stay.checkOutDate, today) >= 7) return true;
+    return daysDiffIso(stay.checkInDate, today) >= 7;
+  }
+  function autoPurgeOldExpiredReservations() {
+    const today = localDateStr();
+    const before = state.stays.length;
+    state.stays = state.stays.filter((s) => !isExpiredReservation7Plus(s, today));
+    if (state.stays.length !== before) saveState();
+  }
   function isExpiredReservation2Plus(stay, today) {
     if (stay.status !== 'RESERVED') return false;
     if (stay.checkOutDate && stay.checkOutDate < today) return true;
@@ -1120,19 +1131,20 @@
 
     const typeStatHtml = ROOM_TYPES.map((t) => {
       const tRooms = ROOM_CATALOG.filter((r) => r.roomType === t);
-      const tTotal = tRooms.length;
       const isCatType = tRooms[0]?.species === 'CAT';
-      let tOccRooms = 0, tFreeRooms = 0, tPets = 0;
+      let tOccRooms = 0, tResRooms = 0, tFreeRooms = 0, tPets = 0;
       tRooms.forEach((r) => {
         const occ = occByRoom[r.roomNumber] || [];
         if (occ.length) { tOccRooms++; tPets += occ.length; }
-        else if (state.roomStates[r.roomNumber] !== 'TO_DISINFECT' && !(resByRoom[r.roomNumber]?.length)) tFreeRooms++;
+        else if (state.roomStates[r.roomNumber] === 'TO_DISINFECT') { /* disinfecting */ }
+        else if (resByRoom[r.roomNumber]?.length) tResRooms++;
+        else tFreeRooms++;
       });
       const isSel = ui.roomType === t;
       return `
         <button class="chip ${isSel ? 'active' : ''}" data-rtype="${t}" style="display:flex;flex-direction:column;align-items:flex-start;padding:6px 10px;border-radius:10px;line-height:1.35;text-align:left">
           <span style="font-weight:700;font-size:12.5px">${t}</span>
-          <span style="font-size:11px;opacity:0.9">${tPets}只${isCatType ? '猫' : '狗'} · 住${tOccRooms}/${tTotal}间 · 空${tFreeRooms}</span>
+          <span style="font-size:11px;opacity:0.9">${tPets}只${isCatType ? '猫' : '狗'} · 住${tOccRooms} · 约${tResRooms} · 空${tFreeRooms}</span>
         </button>`;
     }).join('');
 
@@ -1442,7 +1454,7 @@
       </div>
 
       <div class="card">
-        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.3）</h3>
+        <h3 class="section-title" style="margin-bottom:6px">🔄 版本与缓存刷新（当前 v1.6.4）</h3>
         <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
           更新版本后如页面异常，点下方按钮可一键清理旧版网页缓存并加载最新版（<b>绝不会清空任何宠物档案和照片数据</b>）。
         </div>
@@ -2687,6 +2699,7 @@
     window.scrollTo({ top: 0, behavior: 'instant' });
   }));
 
+  autoPurgeOldExpiredReservations();
   autoDeduplicateActiveStays();
   render();
 })();
